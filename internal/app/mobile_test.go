@@ -207,6 +207,39 @@ func TestMobileSafeAreaModalsLibraryAndQAOverlay(t *testing.T) {
 		t.Fatal("expected 关闭助手 in QA mobile overlay")
 	}
 	assertInsideRect(t, "qa close button", r, 0, 44, 390, 844-28)
+
+	// QA history drawer opens inside the mobile overlay and dismisses before the QA overlay on KeyBack.
+	if err := tt.Click("历史对话"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	if !a.qa.historyOpen {
+		t.Fatal("expected QA history drawer to open inside mobile overlay")
+	}
+	tt.Key(0, ui.KeyBack)
+	tt.Advance(250 * time.Millisecond)
+	if a.qa.historyOpen || !a.qa.open {
+		t.Fatalf("first KeyBack should close history drawer only: historyOpen=%v qa.open=%v", a.qa.historyOpen, a.qa.open)
+	}
+	tt.Key(0, ui.KeyBack)
+	tt.Advance(250 * time.Millisecond)
+	if a.qa.open {
+		t.Fatal("second KeyBack should close QA mobile overlay")
+	}
+
+	// Web clip modal fits within phone SafeArea and blocks underlying mobileBackTarget.
+	a.openWebClipModal("", "")
+	tt.Frame()
+	if r, ok := tt.Find("导入"); !ok {
+		t.Fatal("expected 导入 button in webClipModal")
+	} else {
+		assertInsideRect(t, "webClipModal submit", r, 0, 44, 390, 844-28)
+	}
+	if useEsc, useBack := a.mobileBackTarget(); useEsc || useBack {
+		t.Fatalf("expected webClipModal to block mobileBackTarget, got (%v, %v)", useEsc, useBack)
+	}
+	a.closeWebClipModal()
+	tt.Frame()
 }
 
 func TestMobileKeyBackNavigation(t *testing.T) {

@@ -2090,6 +2090,7 @@ type spaceDeskPalette struct {
 	barRest          ui.Color
 	barZero          ui.Color
 	heat             [5]ui.Color
+	heatBorder       ui.Color
 	tipBg            ui.Color
 	tipInk           ui.Color
 	sheetShadow      ui.Color
@@ -2113,6 +2114,47 @@ type spaceDeskPalette struct {
 	morphPillShadow   ui.Color
 }
 
+func spaceDeskHeatPalette(rawHex string, intensity float64, dark bool, ink ui.Color) ([5]ui.Color, ui.Color) {
+	h, s, _ := space.HSB(space.Components(rawHex))
+	chromatic := s >= 0.12 && intensity >= 0.08
+	if !chromatic {
+		if dark {
+			return [5]ui.Color{
+				ui.Hex("#2A2E37"),
+				ui.Hex("#0E4429"),
+				ui.Hex("#006D32"),
+				ui.Hex("#26A641"),
+				ui.Hex("#39D353"),
+			}, white.Alpha(0.08)
+		}
+		return [5]ui.Color{
+			ui.Hex("#EBEDF0"),
+			ui.Hex("#9BE9A8"),
+			ui.Hex("#40C463"),
+			ui.Hex("#30A14E"),
+			ui.Hex("#216E39"),
+		}, ui.RGBA(27, 31, 35, 0.10)
+	}
+	if dark {
+		tintDark := ui.Hex(space.HexOf(space.FromHSB(h, 0.22, 0.28)))
+		return [5]ui.Color{
+			ui.Hex("#2A2D36").Mix(tintDark, 0.24),
+			ui.Hex(space.HexOf(space.FromHSB(h, 0.54, 0.38))),
+			ui.Hex(space.HexOf(space.FromHSB(h, 0.62, 0.54))),
+			ui.Hex(space.HexOf(space.FromHSB(h, 0.68, 0.72))),
+			ui.Hex(space.HexOf(space.FromHSB(h, 0.62, 0.88))),
+		}, white.Alpha(0.08)
+	}
+	tintSoft := ui.Hex(space.HexOf(space.FromHSB(h, 0.22, 0.90)))
+	return [5]ui.Color{
+		ui.Hex("#EBEDF0").Mix(tintSoft, 0.28),
+		ui.Hex(space.HexOf(space.FromHSB(h, 0.34, 0.91))),
+		ui.Hex(space.HexOf(space.FromHSB(h, 0.56, 0.80))),
+		ui.Hex(space.HexOf(space.FromHSB(h, 0.70, 0.65))),
+		ui.Hex(space.HexOf(space.FromHSB(h, 0.78, 0.46))),
+	}, ink.Alpha(0.11)
+}
+
 func spaceDeskColors(dark bool, l spaceLook) spaceDeskPalette {
 	rawHex := l.Accent
 	if rawHex == "" {
@@ -2121,6 +2163,7 @@ func spaceDeskColors(dark bool, l spaceLook) spaceDeskPalette {
 	if dark {
 		acc := ui.Hex(space.MidToneHex(rawHex)).Mix(white, 0.22)
 		accFill := ui.Hex(space.MidToneHex(rawHex)).Mix(white, 0.10)
+		heat, heatBorder := spaceDeskHeatPalette(rawHex, l.Intensity, true, ui.Hex("#ECEEF2"))
 		return spaceDeskPalette{
 			dark:          true,
 			deskBg:        ui.Transparent,
@@ -2144,25 +2187,20 @@ func spaceDeskColors(dark bool, l spaceLook) spaceDeskPalette {
 			subtleBg:         white.Alpha(0.065),
 			subtleBorder:     white.Alpha(0.10),
 
-			ink:        ui.Hex("#ECEEF2"),
-			muted:      white.Alpha(0.72),
-			faint:      white.Alpha(0.54),
-			line:       white.Alpha(0.09),
-			lineStrong: white.Alpha(0.18),
-			accent:     acc,
-			accentFill: accFill,
-			accentSoft: acc.Alpha(0.18),
-			focusRing:  acc.Alpha(0.22),
-			successInk: ui.Hex("#15181E"),
-			barRest:    white.Alpha(0.76),
-			barZero:    white.Alpha(0.10),
-			heat: [5]ui.Color{
-				white.Alpha(0.07),
-				acc.Alpha(0.24),
-				acc.Alpha(0.48),
-				acc.Alpha(0.74),
-				acc,
-			},
+			ink:              ui.Hex("#ECEEF2"),
+			muted:            white.Alpha(0.72),
+			faint:            white.Alpha(0.54),
+			line:             white.Alpha(0.09),
+			lineStrong:       white.Alpha(0.18),
+			accent:           acc,
+			accentFill:       accFill,
+			accentSoft:       acc.Alpha(0.18),
+			focusRing:        acc.Alpha(0.22),
+			successInk:       ui.Hex("#15181E"),
+			barRest:          white.Alpha(0.76),
+			barZero:          white.Alpha(0.10),
+			heat:             heat,
+			heatBorder:       heatBorder,
 			tipBg:            ui.RGBA(38, 41, 50, 0.94),
 			tipInk:           ui.Hex("#F3F4F6"),
 			sheetShadow:      black.Alpha(0.24),
@@ -2193,6 +2231,7 @@ func spaceDeskColors(dark bool, l spaceLook) spaceDeskPalette {
 	if l.text.A > 0 && !l.Dark && l.darkness == 0 {
 		ink = l.text
 	}
+	heat, heatBorder := spaceDeskHeatPalette(rawHex, l.Intensity, false, ink)
 	return spaceDeskPalette{
 		dark:          false,
 		deskBg:        ui.Transparent,
@@ -2216,25 +2255,20 @@ func spaceDeskColors(dark bool, l spaceLook) spaceDeskPalette {
 		subtleBg:         white.Alpha(0.46),
 		subtleBorder:     white.Alpha(0.64),
 
-		ink:        ink,
-		muted:      ink.Alpha(0.72),
-		faint:      ink.Alpha(0.55),
-		line:       ink.Alpha(0.10),
-		lineStrong: ink.Alpha(0.20),
-		accent:     acc,
-		accentFill: accFill,
-		accentSoft: acc.Alpha(0.12),
-		focusRing:  acc.Alpha(0.16),
-		successInk: white,
-		barRest:    ink.Alpha(0.82),
-		barZero:    ink.Alpha(0.11),
-		heat: [5]ui.Color{
-			white.Alpha(0.46),
-			acc.Alpha(0.20),
-			acc.Alpha(0.42),
-			acc.Alpha(0.68),
-			acc,
-		},
+		ink:              ink,
+		muted:            ink.Alpha(0.72),
+		faint:            ink.Alpha(0.55),
+		line:             ink.Alpha(0.10),
+		lineStrong:       ink.Alpha(0.20),
+		accent:           acc,
+		accentFill:       accFill,
+		accentSoft:       acc.Alpha(0.12),
+		focusRing:        acc.Alpha(0.16),
+		successInk:       white,
+		barRest:          ink.Alpha(0.82),
+		barZero:          ink.Alpha(0.11),
+		heat:             heat,
+		heatBorder:       heatBorder,
 		tipBg:            ink.Mix(black, 0.25),
 		tipInk:           ui.Hex("#F7F8FA"),
 		sheetShadow:      ui.RGBA(20, 16, 30, 0.06),
@@ -2327,6 +2361,156 @@ func paintSpaceDeskPopoverGlass(p *ui.Painter, r ui.Rect, radius float32, pal sp
 				{Color: ui.Transparent, At: 0.50},
 			},
 		}, radius)
+	}
+}
+
+type homeFolderColors struct {
+	tab        ui.Color
+	plateTop   ui.Color
+	plateBot   ui.Color
+	edge       ui.Color
+	edgeActive ui.Color
+	bar        ui.Color
+	statusDot  ui.Color
+	paper      ui.Color
+	paperRule  ui.Color
+}
+
+func homeFolderPalette(idx int, dark bool) homeFolderColors {
+	type spec struct {
+		tab, plateTop, plateBot, edge, edgeActive, bar, dot ui.Color
+	}
+	var specs [4]spec
+	if dark {
+		specs = [4]spec{
+			{
+				tab:        ui.RGB(108, 74, 42),
+				plateTop:   ui.RGBA(74, 52, 34, 0.88),
+				plateBot:   ui.RGBA(46, 36, 30, 0.84),
+				edge:       ui.RGBA(186, 128, 72, 0.24),
+				edgeActive: ui.RGBA(214, 152, 92, 0.72),
+				bar:        ui.RGB(201, 134, 72),
+				dot:        ui.RGB(218, 154, 86),
+			},
+			{
+				tab:        ui.RGB(62, 96, 66),
+				plateTop:   ui.RGBA(42, 66, 48, 0.88),
+				plateBot:   ui.RGBA(32, 44, 38, 0.84),
+				edge:       ui.RGBA(112, 174, 124, 0.24),
+				edgeActive: ui.RGBA(136, 198, 148, 0.72),
+				bar:        ui.RGB(116, 178, 128),
+				dot:        ui.RGB(128, 196, 140),
+			},
+			{
+				tab:        ui.RGB(112, 64, 62),
+				plateTop:   ui.RGBA(76, 46, 48, 0.88),
+				plateBot:   ui.RGBA(46, 34, 38, 0.84),
+				edge:       ui.RGBA(198, 114, 110, 0.24),
+				edgeActive: ui.RGBA(224, 138, 134, 0.72),
+				bar:        ui.RGB(196, 108, 104),
+				dot:        ui.RGB(216, 124, 118),
+			},
+			{
+				tab:        ui.RGB(72, 76, 116),
+				plateTop:   ui.RGBA(50, 54, 82, 0.88),
+				plateBot:   ui.RGBA(34, 38, 56, 0.84),
+				edge:       ui.RGBA(132, 142, 206, 0.24),
+				edgeActive: ui.RGBA(162, 172, 232, 0.72),
+				bar:        ui.RGB(136, 148, 214),
+				dot:        ui.RGB(154, 166, 232),
+			},
+		}
+		s := specs[((idx%4)+4)%4]
+		return homeFolderColors{
+			tab:        s.tab,
+			plateTop:   s.plateTop,
+			plateBot:   s.plateBot,
+			edge:       s.edge,
+			edgeActive: s.edgeActive,
+			bar:        s.bar,
+			statusDot:  s.dot,
+			paper:      ui.RGBA(46, 50, 62, 0.94),
+			paperRule:  white.Alpha(0.14),
+		}
+	}
+	specs = [4]spec{
+		{
+			tab:        ui.RGB(224, 192, 152),
+			plateTop:   ui.RGBA(252, 245, 235, 0.88),
+			plateBot:   ui.RGBA(246, 237, 224, 0.82),
+			edge:       ui.RGBA(182, 124, 62, 0.24),
+			edgeActive: ui.RGBA(168, 104, 42, 0.75),
+			bar:        ui.RGB(190, 122, 54),
+			dot:        ui.RGB(194, 124, 52),
+		},
+		{
+			tab:        ui.RGB(178, 212, 184),
+			plateTop:   ui.RGBA(238, 248, 240, 0.88),
+			plateBot:   ui.RGBA(228, 242, 232, 0.82),
+			edge:       ui.RGBA(76, 142, 92, 0.24),
+			edgeActive: ui.RGBA(56, 124, 74, 0.75),
+			bar:        ui.RGB(74, 146, 92),
+			dot:        ui.RGB(64, 142, 84),
+		},
+		{
+			tab:        ui.RGB(226, 184, 180),
+			plateTop:   ui.RGBA(252, 241, 240, 0.88),
+			plateBot:   ui.RGBA(246, 232, 231, 0.82),
+			edge:       ui.RGBA(184, 96, 92, 0.24),
+			edgeActive: ui.RGBA(168, 78, 74, 0.75),
+			bar:        ui.RGB(186, 94, 88),
+			dot:        ui.RGB(192, 94, 88),
+		},
+		{
+			tab:        ui.RGB(188, 194, 230),
+			plateTop:   ui.RGBA(240, 242, 252, 0.88),
+			plateBot:   ui.RGBA(231, 235, 248, 0.82),
+			edge:       ui.RGBA(96, 108, 178, 0.24),
+			edgeActive: ui.RGBA(76, 88, 162, 0.75),
+			bar:        ui.RGB(94, 108, 186),
+			dot:        ui.RGB(88, 102, 182),
+		},
+	}
+	s := specs[((idx%4)+4)%4]
+	return homeFolderColors{
+		tab:        s.tab,
+		plateTop:   s.plateTop,
+		plateBot:   s.plateBot,
+		edge:       s.edge,
+		edgeActive: s.edgeActive,
+		bar:        s.bar,
+		statusDot:  s.dot,
+		paper:      ui.RGBA(255, 255, 255, 0.94),
+		paperRule:  ui.RGBA(20, 22, 30, 0.12),
+	}
+}
+
+func homeFileTileColors(kind string, dark bool) (bg, border, badgeBg, badgeInk ui.Color) {
+	if dark {
+		switch kind {
+		case "board":
+			return ui.RGBA(42, 62, 76, 0.86), ui.RGBA(112, 176, 214, 0.28), ui.RGBA(96, 178, 224, 0.18), ui.RGB(154, 214, 246)
+		case "db":
+			return ui.RGBA(42, 66, 54, 0.86), ui.RGBA(104, 176, 134, 0.28), ui.RGBA(94, 186, 132, 0.18), ui.RGB(148, 224, 176)
+		case "pdf":
+			return ui.RGBA(78, 48, 46, 0.86), ui.RGBA(204, 118, 112, 0.28), ui.RGBA(218, 112, 104, 0.18), ui.RGB(244, 162, 156)
+		case "book", "mdz":
+			return ui.RGBA(72, 48, 70, 0.86), ui.RGBA(194, 126, 182, 0.28), ui.RGBA(202, 124, 188, 0.18), ui.RGB(238, 174, 226)
+		default:
+			return ui.RGBA(56, 54, 84, 0.86), ui.RGBA(144, 140, 212, 0.28), ui.RGBA(146, 142, 224, 0.18), ui.RGB(192, 188, 246)
+		}
+	}
+	switch kind {
+	case "board":
+		return ui.RGBA(236, 246, 252, 0.90), ui.RGBA(72, 146, 196, 0.26), ui.RGBA(56, 138, 192, 0.12), ui.RGB(38, 106, 156)
+	case "db":
+		return ui.RGBA(236, 248, 241, 0.90), ui.RGBA(68, 148, 102, 0.26), ui.RGBA(54, 140, 90, 0.12), ui.RGB(36, 112, 68)
+	case "pdf":
+		return ui.RGBA(252, 239, 238, 0.90), ui.RGBA(192, 92, 86, 0.26), ui.RGBA(188, 76, 70, 0.12), ui.RGB(154, 52, 46)
+	case "book", "mdz":
+		return ui.RGBA(250, 240, 248, 0.90), ui.RGBA(174, 92, 158, 0.26), ui.RGBA(168, 76, 150, 0.12), ui.RGB(132, 48, 116)
+	default:
+		return ui.RGBA(241, 240, 252, 0.90), ui.RGBA(106, 102, 186, 0.26), ui.RGBA(98, 94, 184, 0.12), ui.RGB(72, 68, 154)
 	}
 }
 

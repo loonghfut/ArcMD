@@ -791,8 +791,7 @@ func (e *Editor) paintInline(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) 
 				padY = (o.rect.H - o.imgH) / 2
 			}
 			dst := ui.Rect{X: ox, Y: oy + padY, W: o.rect.W, H: max(1, o.rect.H-2*padY)}
-			if o.imageRes.Bitmap != nil {
-				bitmap := o.imageRes.Bitmap
+			if bitmap := o.imageRes.BitmapFor(t.Dark); bitmap != nil {
 				if !e.printing && !e.reduceMotion && dst.Y+dst.H > bounds.Y+e.Scroll.Y && dst.Y < bounds.Y+e.Scroll.Y+e.viewport {
 					frame, next := o.imageRes.frameAt(p.Now())
 					if next > 0 {
@@ -802,7 +801,7 @@ func (e *Editor) paintInline(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) 
 				}
 				p.Image(bitmap, dst, ui.Contain)
 			} else if svg := o.imageRes.SVGFor(t.Dark); svg != nil {
-				p.Image(svg, dst, ui.Contain)
+				p.Image(svg, snapSVGRect(dst), ui.Contain)
 			} else if o.imageRes.Loading {
 				rad := min(float32(4), min(dst.W, dst.H)/4)
 				p.Fill(dst, e.page.CodeFill, rad)

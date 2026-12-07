@@ -951,6 +951,7 @@ type Options struct {
 	ReadOnlyNotice     string
 	HideFrontmatter    bool
 	CompactMargins     bool
+	ShowWordBadge      bool
 	TouchMode          bool
 	// Database Linked View embed integration callbacks.
 	LoadDatabase     func(target string) (*database.Store, dbview.Options, uint64, error)
@@ -1524,6 +1525,9 @@ func View(c *ui.Context, e *Editor, o Options) ui.Element {
 		if !e.disableFind {
 			e.findBox(c)
 		}
+		if o.ShowWordBadge {
+			e.wordCornerBadge(c, rightReserve+minimapRoom)
+		}
 	})
 	if !e.ReadOnly {
 		e.popups(c, surface)
@@ -1823,12 +1827,8 @@ func (e *Editor) layout(o Options) {
 		}
 		// The handle sits beside the block's first line.
 		hy := y + 2
-		if start < len(e.rows) && e.rows[start].codeFolded {
-			hy = y + codeHeaderHeight(z)/2 - 12
-		} else if start < len(e.rows) && e.rows[start].layout != nil {
-			r := e.rows[start]
-			c := r.layout.Caret(0)
-			hy = r.y + c.Y + max(c.H, 20)/2 - 12
+		if start < len(e.rows) {
+			hy = e.blockHandleY(y, e.rows[start])
 		}
 		hx := e.padding - 30
 		if b.Kind == "table" {
@@ -1944,6 +1944,26 @@ func (e *Editor) layout(o Options) {
 	if e.laidBlank {
 		e.height += starterRoom
 	}
+}
+
+// blockHandleY returns the vertical position of a top-level block's 24x24
+// margin handle, aligning with the picture top for images (or vertically
+// centered when shorter than 24 DIP) and with the first line otherwise.
+func (e *Editor) blockHandleY(y float32, r row) float32 {
+	if r.codeFolded {
+		return y + codeHeaderHeight(e.zoomFactor())/2 - 12
+	}
+	if r.picture != nil {
+		if r.picture.bounds.H < 24 {
+			return r.picture.bounds.Y + r.picture.bounds.H/2 - 12
+		}
+		return r.picture.bounds.Y
+	}
+	if r.layout != nil {
+		c := r.layout.Caret(0)
+		return r.y + c.Y + max(c.H, 20)/2 - 12
+	}
+	return y + 2
 }
 
 func (e *Editor) layoutOptions() Options {

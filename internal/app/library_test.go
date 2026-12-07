@@ -251,7 +251,7 @@ func TestPaperFollowsSpaceAppearance(t *testing.T) {
 		}
 		img := tt.Image()
 		sx := float32(img.Bounds().Dx()) / 1200
-		c := img.At(int((box.X+box.W-24)*sx), int((box.Y+box.H-24)*sx))
+		c := img.At(int((box.X+24)*sx), int((box.Y+box.H-24)*sx))
 		r32, g32, b32, _ := c.RGBA()
 		return uint8(r32 >> 8), uint8(g32 >> 8), uint8(b32 >> 8)
 	}

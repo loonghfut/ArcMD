@@ -144,13 +144,32 @@ type Prefs struct {
 	PetPosY      float32 `json:"petPosY,omitempty"`
 }
 
-// AI selects a model service and its streaming protocol.
+// AI write permission policies for the built-in Space Assistant.
+const (
+	AIWriteAsk  = "ask"
+	AIWriteAuto = "auto"
+)
+
+// AI selects a model service, its streaming protocol, and assistant write policy.
 type AI struct {
 	// Provider is a preset's ID (agent.Presets), "custom" for another.
 	Provider string `json:"provider,omitempty"`
 	Protocol string `json:"protocol,omitempty"`
 	BaseURL  string `json:"baseURL,omitempty"`
 	Model    string `json:"model,omitempty"`
+	// WritePolicy controls whether non-destructive assistant write actions ask
+	// before mutating space files: "" or "ask" prompts every write (default),
+	// while "auto" runs normal writes automatically (destructive ops still ask).
+	WritePolicy string `json:"writePolicy,omitempty"`
+}
+
+// EffectiveWritePolicy returns AIWriteAuto when WritePolicy is "auto",
+// otherwise AIWriteAsk (the safe default).
+func (a AI) EffectiveWritePolicy() string {
+	if a.WritePolicy == AIWriteAuto {
+		return AIWriteAuto
+	}
+	return AIWriteAsk
 }
 
 // Store reads and writes prefs.json.
@@ -392,6 +411,9 @@ func (p *Prefs) OutlineOnRight() bool {
 func (p *Prefs) normalize() {
 	if p.AI.Protocol != "responses" && p.AI.Protocol != "chat-completions" {
 		p.AI.Protocol = ""
+	}
+	if p.AI.WritePolicy != AIWriteAsk && p.AI.WritePolicy != AIWriteAuto {
+		p.AI.WritePolicy = ""
 	}
 	if p.Language != "zh-Hans" && p.Language != "en" {
 		p.Language = ""

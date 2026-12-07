@@ -186,3 +186,198 @@ func TestImageRemoteErrorMessage(t *testing.T) {
 		t.Fatalf("en ImageRemote.text() = %q", got)
 	}
 }
+
+func TestRasterizeSVGResourceAndSnapSVGRect(t *testing.T) {
+	adaptiveSVG, err := ui.ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="2560" height="1640" viewBox="0 0 2560 1640"><style>@media (prefers-color-scheme: dark) { rect { fill: #ffffff; } }</style><rect width="2560" height="1640" fill="#111111"/></svg>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := RasterizeSVGResource(adaptiveSVG, false, true)
+	if res.Bitmap == nil || res.BitmapDark == nil || !res.HasValidSVG() {
+		t.Fatalf("expected pre-rasterized light+dark bitmaps and retained SVG, got %+v", res)
+	}
+	if res.BitmapFor(false) != res.Bitmap || res.BitmapFor(true) != res.BitmapDark {
+		t.Fatal("BitmapFor returned wrong theme variant")
+	}
+	bw, bh := res.Bitmap.Size()
+	if bw != 1600 || bh != 1025 {
+		t.Fatalf("capped raster size = %dx%d, want 1600x1025", bw, bh)
+	}
+	iw, ih := res.IntrinsicSize()
+	if iw != 2560 || ih != 1640 {
+		t.Fatalf("IntrinsicSize = %.0fx%.0f, want 2560x1640", iw, ih)
+	}
+
+	plainSVG, err := ui.ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40" viewBox="0 0 100 40"><rect width="100" height="40" fill="#2563eb"/></svg>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := RasterizeSVGResource(plainSVG, true, false)
+	if plain.Bitmap == nil || plain.BitmapDark != nil {
+		t.Fatalf("expected single shared bitmap for non-adaptive SVG, got dark=%v", plain.BitmapDark)
+	}
+	if plain.BitmapFor(true) != plain.Bitmap {
+		t.Fatal("BitmapFor(true) should fall back to Bitmap when BitmapDark is nil")
+	}
+	if pw, ph := plain.Bitmap.Size(); pw != 200 || ph != 80 {
+		t.Fatalf("2x raster size = %dx%d, want 200x80", pw, ph)
+	}
+
+	got := snapSVGRect(ui.Rect{X: 12.3, Y: 45.7, W: 820.4, H: 525.3125})
+	want := ui.Rect{X: 12, Y: 46, W: 820, H: 525}
+	if got != want {
+		t.Fatalf("snapSVGRect = %+v, want %+v", got, want)
+	}
+	tiny := snapSVGRect(ui.Rect{X: 0.2, Y: 0.2, W: 0.1, H: 0.1})
+	if tiny.W != 1 || tiny.H != 1 {
+		t.Fatalf("tiny snapSVGRect = %+v, want W/H clamped to 1", tiny)
+	}
+}
+
+func TestImageBlockHandlePositionAndCaptionRelayout(t *testing.T) {
+	normal := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 320, 240)))
+	short := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 120, 12)))
+	e := New("![normal](normal.png)\n\n![short](short.png)\n\n![missing](missing.png)\n\nAfter")
+	tt := ui.NewTester(func(c *ui.Context) {
+		w, _ := c.Size()
+		View(c, e, Options{
+			Width: w,
+			Theme: c.Theme(),
+			LoadImage: func(src string) ImageResource {
+				switch src {
+				case "normal.png":
+					return ImageResource{Bitmap: normal}
+				case "short.png":
+					return ImageResource{Bitmap: short}
+				default:
+					return ImageResource{Problem: ImageMissing}
+				}
+			},
+		})
+	}, 900, 900)
+	tt.Frame()
+
+	for i, want := range []struct {
+		id     string
+		center bool
+	}{
+		{e.Doc.Blocks[0].ID, false},
+		{e.Doc.Blocks[1].ID, true},
+		{e.Doc.Blocks[2].ID, false},
+	} {
+		h := e.handles[i]
+		nextTop := e.handles[i+1].top
+		pic := e.rows[i].picture
+		if h.id != want.id || pic == nil {
+			t.Fatalf("handle %d mismatch: got %q, pic=%v", i, h.id, pic != nil)
+		}
+		wantY := pic.bounds.Y
+		if want.center {
+			wantY = pic.bounds.Y + pic.bounds.H/2 - 12
+		}
+		if math.Abs(float64(h.rect.Y-wantY)) > 0.5 {
+			t.Fatalf("handle %d Y = %.2f, want %.2f (bounds=%+v)", i, h.rect.Y, wantY, pic.bounds)
+		}
+		if h.rect.Y < h.top || h.rect.Y+h.rect.H > nextTop {
+			t.Fatalf("handle %d [%.2f, %.2f] spills outside block [%.2f, %.2f)", i, h.rect.Y, h.rect.Y+h.rect.H, h.top, nextTop)
+		}
+	}
+
+	bounds, _ := tt.Find("文档")
+	h0 := e.handles[0]
+	pic0 := e.rows[0].picture.bounds
+	tt.Move(bounds.X+pic0.X+pic0.W/2, bounds.Y+pic0.Y+pic0.H/2)
+	if e.hoverID != h0.id {
+		t.Fatalf("hovering image set hoverID=%q, want %q", e.hoverID, h0.id)
+	}
+	tt.Move(bounds.X+h0.rect.X+h0.rect.W/2, bounds.Y+h0.rect.Y+h0.rect.H/2)
+	if e.hoverID != h0.id {
+		t.Fatalf("hovering image handle set hoverID=%q, want %q", e.hoverID, h0.id)
+	}
+
+	// Editing the caption triggers incremental relayoutText; handle Y must stay
+	// aligned with the top of the picture and match a subsequent full layout.
+	e.FocusBlock(h0.id)
+	e.imageCaptionID = h0.id
+	e.ready = false
+	tt.Frame()
+	e.SetSelection(e.rows[0].leaf.End, e.rows[0].leaf.End)
+	tt.Type(" updated caption")
+	incY := e.handles[0].rect.Y
+	wantY := e.rows[0].picture.bounds.Y
+	if math.Abs(float64(incY-wantY)) > 0.5 {
+		t.Fatalf("incremental relayout handle Y = %.2f, want %.2f", incY, wantY)
+	}
+	e.ready = false
+	tt.Frame()
+	if math.Abs(float64(e.handles[0].rect.Y-incY)) > 0.5 {
+		t.Fatalf("full relayout handle Y = %.2f differs from incremental %.2f", e.handles[0].rect.Y, incY)
+	}
+}
+
+func TestImageBlockHandleDragPlusAndMenu(t *testing.T) {
+	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 240, 180)))
+	e, tt := imageTester("First\n\n```go\nfmt.Println(1)\n```\n\n![pic](photo.png)\n\nLast", 900, ImageResource{Bitmap: bmp}, nil, nil)
+	imgID := e.Doc.Blocks[2].ID
+	bounds, _ := tt.Find("文档")
+
+	// Hover the picture so the zoom button would appear at rest, then start
+	// dragging the image handle above the first block.
+	imgHandle := e.handles[2]
+	firstHandle := e.handles[0]
+	tt.Move(bounds.X+imgHandle.rect.X+10, bounds.Y+imgHandle.rect.Y+10)
+	tt.Press(bounds.X+imgHandle.rect.X+10, bounds.Y+imgHandle.rect.Y+10)
+	tt.Move(bounds.X+firstHandle.rect.X+10, bounds.Y+firstHandle.top+4)
+	if !e.dragActive {
+		t.Fatal("expected dragActive after dragging image handle upward")
+	}
+	if _, hasZoom := tt.Find("放大查看"); hasZoom {
+		t.Fatal("static zoom button remained visible during active drag")
+	}
+	tt.Release(bounds.X+firstHandle.rect.X+10, bounds.Y+firstHandle.top+4)
+	if e.Doc.Blocks[0].ID != imgID {
+		t.Fatalf("drag up placed image at wrong position: top block=%s, want %s", e.Doc.Blocks[0].Kind, imgID)
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if e.Doc.Blocks[2].ID != imgID {
+		t.Fatalf("undo drag up failed: block[2]=%s, want %s", e.Doc.Blocks[2].ID, imgID)
+	}
+	tt.Frame()
+
+	// Drag image handle down past the last block.
+	bounds, _ = tt.Find("文档")
+	imgHandle = e.handles[2]
+	lastHandle := e.handles[3]
+	tt.Press(bounds.X+imgHandle.rect.X+10, bounds.Y+imgHandle.rect.Y+10)
+	tt.Move(bounds.X+lastHandle.rect.X+10, bounds.Y+lastHandle.top+16)
+	tt.Release(bounds.X+lastHandle.rect.X+10, bounds.Y+lastHandle.top+16)
+	if e.Doc.Blocks[3].ID != imgID {
+		t.Fatalf("drag down placed image at wrong position: block[3]=%s, want %s", e.Doc.Blocks[3].ID, imgID)
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if e.Doc.Blocks[2].ID != imgID {
+		t.Fatalf("undo drag down failed: block[2]=%s, want %s", e.Doc.Blocks[2].ID, imgID)
+	}
+	tt.Frame()
+
+	// Click + beside the image handle to insert an empty paragraph after it.
+	bounds, _ = tt.Find("文档")
+	plus := e.handles[2].plus()
+	tt.Move(bounds.X+plus.X+10, bounds.Y+plus.Y+10)
+	tt.ClickAt(bounds.X+plus.X+10, bounds.Y+plus.Y+10)
+	tt.Frame()
+	if len(e.Doc.Blocks) != 5 || e.Doc.Blocks[3].Kind != "paragraph" || e.Doc.Blocks[3].Text() != "" {
+		t.Fatalf("plus beside image handle did not insert empty paragraph: len=%d", len(e.Doc.Blocks))
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Frame()
+
+	// Click :: on the image handle to open the block menu.
+	bounds, _ = tt.Find("文档")
+	imgHandle = e.handles[2]
+	tt.ClickAt(bounds.X+imgHandle.rect.X+10, bounds.Y+imgHandle.rect.Y+10)
+	tt.Frame()
+	if !e.menuOpen || e.menuID != imgID {
+		t.Fatalf("clicking image handle did not open block menu: open=%v id=%q want=%q", e.menuOpen, e.menuID, imgID)
+	}
+}

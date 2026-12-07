@@ -305,3 +305,62 @@ func TestResponsesCutSSEFrameWrapsErrStreamCutAndRetries(t *testing.T) {
 		t.Fatalf("expected automatic retry on cut SSE frame: attempts=%d msgs=%+v err=%v", attempts, msgs, err)
 	}
 }
+
+func TestResponsesFunctionCallOutputWithImage(t *testing.T) {
+	c := &Responses{ChatCompletions: ChatCompletions{BaseURL: "https://api.openai.com/v1", Model: "gpt-4o"}}
+	req := c.request(Request{
+		Messages: []Message{
+			{Role: User, Text: "看图", Images: []Image{{MIMEType: "image/png", Data: []byte("u1")}}},
+			{Role: Assistant, Calls: []ToolCall{{ID: "c1", Name: ToolReadImage, Args: `{}`}, {ID: "c2", Name: ToolRead, Args: `{}`}}},
+			{Role: ToolRole, CallID: "c1", Text: "Image assets/a.png", Images: []Image{{MIMEType: "image/png", Data: []byte("t1")}}},
+			{Role: ToolRole, CallID: "c2", Text: "plain text"},
+		},
+	})
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Input []json.RawMessage `json:"input"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Input) != 5 {
+		t.Fatalf("input len = %d, want 5: %s", len(decoded.Input), raw)
+	}
+
+	var userMsg struct {
+		Role    string              `json:"role"`
+		Content []map[string]string `json:"content"`
+	}
+	if err := json.Unmarshal(decoded.Input[0], &userMsg); err != nil {
+		t.Fatalf("unmarshal user content array: %v", err)
+	}
+	if len(userMsg.Content) != 2 || userMsg.Content[0]["type"] != "input_text" || userMsg.Content[1]["type"] != "input_image" {
+		t.Fatalf("unexpected user multimodal parts: %+v", userMsg)
+	}
+
+	var imgOut struct {
+		Type   string              `json:"type"`
+		CallID string              `json:"call_id"`
+		Output []map[string]string `json:"output"`
+	}
+	if err := json.Unmarshal(decoded.Input[3], &imgOut); err != nil {
+		t.Fatalf("unmarshal multimodal tool output: %v", err)
+	}
+	if imgOut.Type != "function_call_output" || imgOut.CallID != "c1" || len(imgOut.Output) != 2 || imgOut.Output[1]["type"] != "input_image" {
+		t.Fatalf("unexpected function_call_output with image: %+v", imgOut)
+	}
+
+	var plainOut struct {
+		CallID string `json:"call_id"`
+		Output string `json:"output"`
+	}
+	if err := json.Unmarshal(decoded.Input[4], &plainOut); err != nil {
+		t.Fatalf("unmarshal plain tool output: %v", err)
+	}
+	if plainOut.CallID != "c2" || plainOut.Output != "plain text" {
+		t.Fatalf("unexpected plain output: %+v", plainOut)
+	}
+}

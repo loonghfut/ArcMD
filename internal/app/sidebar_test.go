@@ -363,22 +363,24 @@ func TestSidebarHeaderNewAndDensitySetting(t *testing.T) {
 	a.refreshTree()
 	tt.Frame()
 
-	// The quick-new '+' button sits at the right edge of the fixed space header,
-	// aligned with the sidebar controls, with the hover space menu beside it.
-	addRect, ok := tt.Find("快速新建")
-	if !ok || addRect.W <= 0 || addRect.H <= 0 {
-		t.Fatalf("space header quick-new button missing: %+v", addRect)
+	// The single dashed "+ 新建" row sits in the sidebar (sticky when overflowing),
+	// and the space header no longer holds a duplicate "+" button.
+	if _, ok := tt.Find("快速新建"); ok {
+		t.Fatal("unexpected quick-new '+' button in space header")
 	}
-	moreRect, ok := tt.Find("空间菜单")
-	if !ok || addRect.X <= moreRect.X {
-		t.Fatalf("quick-new (%+v) should sit right of space menu (%+v)", addRect, moreRect)
+	if _, ok := tt.Find("空间菜单"); !ok {
+		t.Fatal("space menu button missing")
 	}
-	if err := tt.Click("快速新建"); err != nil {
+	addRect, ok := tt.Find("新建")
+	if !ok || addRect.W <= 0 || addRect.H != 32 {
+		t.Fatalf("sidebar 新建 row missing or unexpected size: %+v", addRect)
+	}
+	if err := tt.Click("新建"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !a.newModal.open {
-		t.Fatal("clicking space header '+' did not open the new modal")
+		t.Fatal("clicking sidebar 新建 row did not open the new modal")
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -421,5 +423,62 @@ func TestSidebarHeaderNewAndDensitySetting(t *testing.T) {
 	tt.Frame()
 	if a.prefs.SidebarDensity != "" || rowHeightOf("Journal") != 32 {
 		t.Fatalf("reset appearance: pref=%q height=%v", a.prefs.SidebarDensity, rowHeightOf("Journal"))
+	}
+}
+
+func TestSidebarNewDocStickyOnOverflow(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.SetSize(1200, 760)
+	sp := a.state.ActiveSpace()
+	tt.Frame()
+	sess := a.session(sp.ID)
+	if sess.stickyNewDoc {
+		t.Fatalf("expected inline new-doc slot when list fits (MaxY=%v)", sess.tree.MaxY)
+	}
+	inlineRect, ok := tt.Find("新建")
+	if !ok {
+		t.Fatal("inline 新建 row missing")
+	}
+	journalRect, ok := tt.Find("Journal")
+	if !ok {
+		t.Fatal("Journal row missing")
+	}
+	if inlineRect.Y <= journalRect.Y {
+		t.Fatalf("inline 新建 (%+v) should sit below Journal (%+v)", inlineRect, journalRect)
+	}
+
+	for i := 0; i < 35; i++ {
+		name := fmt.Sprintf("Doc-%02d.md", i)
+		if err := os.WriteFile(filepath.Join(sp.Root, name), []byte("# Note\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.refreshTree()
+	for range 4 {
+		tt.Advance(20 * time.Millisecond)
+		tt.Frame()
+	}
+
+	if !sess.stickyNewDoc {
+		t.Fatalf("expected stickyNewDoc=true when list overflows (MaxY=%v)", sess.tree.MaxY)
+	}
+	newRect1, ok := tt.Find("新建")
+	if !ok {
+		t.Fatal("sticky 新建 row missing")
+	}
+	sess.tree.Y = 200
+	tt.Frame()
+	if !sess.stickyNewDoc {
+		t.Fatalf("stickyNewDoc oscillated off after scrolling (MaxY=%v)", sess.tree.MaxY)
+	}
+	newRect2, ok := tt.Find("新建")
+	if !ok {
+		t.Fatal("sticky 新建 row missing after scroll")
+	}
+	if newRect1.Y != newRect2.Y {
+		t.Fatalf("sticky 新建 moved on scroll: before=%+v after=%+v", newRect1, newRect2)
+	}
+	if newRect2.Y+newRect2.H > 760 {
+		t.Fatalf("sticky 新建 overflowed viewport: %+v", newRect2)
 	}
 }

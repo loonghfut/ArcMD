@@ -224,6 +224,7 @@ func (a *App) View(c *ui.Context) {
 	a.previewView(c)
 	a.paletteView(c)
 	a.newModalView(c)
+	a.webClipModalView(c)
 	a.updateToast(c)
 	a.settingsView(c)
 	a.customToolbarView(c)
@@ -244,6 +245,7 @@ func (a *App) View(c *ui.Context) {
 	a.gitChangesView(c)
 	a.mergeView(c)
 	a.unsavedPromptView(c)
+	a.qaHistoryDeleteModal(c)
 	a.databasePeekModal(c)
 	a.tourView(c)
 	a.handleMobileBack(c)
@@ -257,6 +259,15 @@ func (a *App) View(c *ui.Context) {
 func (a *App) shortcuts(c *ui.Context) {
 	if a.recording != "" || a.tour.open {
 		return // the settings take the next key, the tour its own
+	}
+	if a.qa.open && a.qa.historyOpen && a.qa.historyDeleteID == "" && !a.modalOrOverlayBlocksEsc() && c.Shortcut(0, ui.KeyEscape) {
+		if a.qa.historySearchOpen {
+			a.qa.historySearchOpen = false
+			a.qa.historyQuery = ""
+		} else {
+			a.closeQAHistory()
+		}
+		return
 	}
 	if len(a.picks) > 0 && !a.modalOrOverlayBlocksEsc() && c.Shortcut(0, ui.KeyEscape) {
 		a.clearPicks("")
@@ -456,12 +467,12 @@ func (a *App) mobileDrawerView(c *ui.Context) {
 }
 
 func (a *App) hasTopOverlayOrModal() bool {
-	return a.palette.open || a.newModal.open || a.settingsOpen || a.toolbarModal.open ||
-		a.replace.open || a.tagRename.open || a.versions.open || a.cleanupModal.open ||
+	return a.palette.open || a.newModal.open || a.webClipModal.open || a.settingsOpen || a.toolbarModal.open ||
+		a.replace.open || a.tagRename.open || a.versions.open || a.cleanupModal.open || a.assetsNameModal.open ||
 		a.updates.window || a.updates.communityOpen || a.updates.sponsorOpen ||
 		a.pdfExport != nil || a.imgExport != nil || a.docxExport != nil ||
 		a.pluginModalOpen() || a.gitChanges.open || (a.mergeUI.open && a.mergeUI.session != nil) ||
-		a.unsaved.open || a.tour.open || (a.dbPeek.open && a.dbPeek.mode == dbview.OpenCenterPeek) ||
+		a.unsaved.open || a.qa.historyDeleteID != "" || a.tour.open || (a.dbPeek.open && a.dbPeek.mode == dbview.OpenCenterPeek) ||
 		a.mainDocHasFullscreenModal() || (a.preview.shown != nil && !a.preview.closing) ||
 		a.home.morphOpen() || a.spaceForm.open || a.renaming != ""
 }
@@ -511,6 +522,13 @@ func (a *App) handleMobileBack(c *ui.Context) {
 		a.narrowShown = false
 	case a.focus:
 		a.focus = false
+	case a.qa.open && a.qa.historyOpen:
+		if a.qa.historySearchOpen {
+			a.qa.historySearchOpen = false
+			a.qa.historyQuery = ""
+		} else {
+			a.closeQAHistory()
+		}
 	case a.qa.open:
 		a.qa.open = false
 	case a.doc != nil && a.doc.ed != nil && a.doc.ed.Anchor != a.doc.ed.Caret:
@@ -854,8 +872,14 @@ func (a *App) address(c *ui.Context, reserveDrag, shortPath bool) {
 			return
 		}
 		if a.doc == nil {
-			ui.Icon(c, iconSearch).FontSize(14).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, i18n.T("搜索或打开文档")).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+			if sp := a.state.ActiveSpace(); sp != nil {
+				spaceGlyph(c, sp.Icon, sp.Symbol, sp.Name, 14, t.Accent)
+				ui.Text(c, sp.Name+" /").TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(c, i18n.T("主页")).FontWeight(500).SingleLine().Shrink(0)
+			} else {
+				ui.Icon(c, iconSearch).FontSize(14).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, i18n.T("主页")).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+			}
 			return
 		}
 		fileIcon(c, a.doc.rel, a.iconTitle(a.doc.space.ID, a.doc.rel), 16)

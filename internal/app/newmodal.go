@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Ciao1019/ArcMD/internal/clipper"
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/fuzzy"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
@@ -268,21 +269,53 @@ func (a *App) newModalItems(dir, rawQuery string) []newModalItem {
 			run:        func() { a.newFromTemplate(dir, t) },
 		})
 	}
-	all = append(all, newModalItem{
-		id:         "import-csv",
-		icon:       iconDatabase,
-		title:      i18n.T("从 CSV 导入数据库…"),
-		detail:     i18n.T("将表格文件转换为数据库"),
-		tag:        "CSV",
-		tagTone:    tagToneNeutral,
-		actionText: i18n.T("导入"),
-		visitHint:  i18n.T("导入") + " →",
-		keywords:   "csv import daoru 导入",
-		run:        func() { a.pickAndImportCSV(nil) },
-	})
+	all = append(all,
+		newModalItem{
+			id:         "import-web",
+			icon:       iconLink,
+			title:      i18n.T("从网页链接导入…"),
+			detail:     i18n.T("输入或粘贴网页链接，提取正文并下载配图"),
+			tag:        i18n.T("网页"),
+			tagTone:    tagToneBlue,
+			actionText: i18n.T("导入"),
+			visitHint:  i18n.T("导入") + " →",
+			keywords:   "web clip url link import wangye lianjie jiancang daoru 网页 链接 剪藏 导入",
+			run:        func() { a.openWebClipModal(dir, "") },
+		},
+		newModalItem{
+			id:         "import-csv",
+			icon:       iconDatabase,
+			title:      i18n.T("从 CSV 导入数据库…"),
+			detail:     i18n.T("将表格文件转换为数据库"),
+			tag:        "CSV",
+			tagTone:    tagToneNeutral,
+			actionText: i18n.T("导入"),
+			visitHint:  i18n.T("导入") + " →",
+			keywords:   "csv import daoru 导入",
+			run:        func() { a.pickAndImportCSV(nil) },
+		},
+	)
 
 	if q == "" {
 		return all
+	}
+
+	if extracted := clipper.ExtractFirstURL(q); strings.HasPrefix(strings.ToLower(extracted), "http://") || strings.HasPrefix(strings.ToLower(extracted), "https://") {
+		if _, err := clipper.ParseClipURL(extracted); err == nil {
+			webTop := newModalItem{
+				id:         "import-web-url",
+				icon:       iconLink,
+				iconAccent: true,
+				title:      i18n.T("从链接导入"),
+				detail:     extracted,
+				tag:        i18n.T("网页"),
+				tagTone:    tagToneBlue,
+				actionText: i18n.T("导入"),
+				visitHint:  i18n.T("导入") + " →",
+				run:        func() { a.openWebClipModal(dir, extracted) },
+			}
+			return append([]newModalItem{webTop}, buildCore("")...)
+		}
 	}
 
 	type scored struct {

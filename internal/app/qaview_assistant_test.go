@@ -27,9 +27,16 @@ func TestAssistantHeaderAndModeToggle(t *testing.T) {
 	if a.qaMode() != agent.ModeAssistant {
 		t.Fatalf("default mode = %q, want %q", a.qaMode(), agent.ModeAssistant)
 	}
-	if !tt.HasText("可读写空间文档") || !tt.HasText("根据最近修改的笔记起草一篇周报文档") {
-		t.Fatalf("assistant empty state missing action starters: %q", tt.Texts())
+	if !tt.HasText("修改前会先确认") || !tt.HasText("根据最近修改的笔记起草一篇周报文档") {
+		t.Fatalf("assistant empty state missing write-ask hint or action starters: %q", tt.Texts())
 	}
+	a.prefs.AI.WritePolicy = prefs.AIWriteAuto
+	tt.Frame()
+	if !tt.HasText("可读写空间文档") {
+		t.Fatalf("assistant auto-write policy missing 可读写空间文档: %q", tt.Texts())
+	}
+	a.prefs.AI.WritePolicy = prefs.AIWriteAsk
+	tt.Frame()
 
 	if err := tt.Click("仅问答"); err != nil {
 		t.Fatalf("click 仅问答: %v", err)

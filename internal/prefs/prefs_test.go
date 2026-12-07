@@ -484,3 +484,47 @@ func TestLineEndingNormalizeAndRoundTrip(t *testing.T) {
 		t.Fatalf("invalid LineEnding should normalize to empty, got %q err=%v", sanitized.LineEnding, err)
 	}
 }
+
+func TestAIWritePolicyRoundTripAndNormalize(t *testing.T) {
+	s := Store{Path: filepath.Join(t.TempDir(), "prefs.json")}
+	p, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.AI.WritePolicy != "" || p.AI.EffectiveWritePolicy() != AIWriteAsk {
+		t.Fatalf("default WritePolicy = %q (effective %q), want \"\" / %q", p.AI.WritePolicy, p.AI.EffectiveWritePolicy(), AIWriteAsk)
+	}
+
+	for _, val := range []string{AIWriteAsk, AIWriteAuto} {
+		p.AI.WritePolicy = val
+		if err := s.Save(p); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Load()
+		if err != nil || got.AI.WritePolicy != val || got.AI.EffectiveWritePolicy() != val {
+			t.Fatalf("roundtrip WritePolicy=%q: got %q (effective %q) err=%v", val, got.AI.WritePolicy, got.AI.EffectiveWritePolicy(), err)
+		}
+	}
+
+	// Empty WritePolicy omits writePolicy from JSON and falls back to AIWriteAsk.
+	p.AI.WritePolicy = ""
+	if err := s.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stringContains(string(raw), "writePolicy") {
+		t.Fatalf("empty WritePolicy should be omitted from json: %s", raw)
+	}
+
+	// Unknown values normalize to empty (effective ask).
+	if err := os.WriteFile(s.Path, []byte(`{"version":1,"ai":{"writePolicy":"yolo"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sanitized, err := s.Load()
+	if err != nil || sanitized.AI.WritePolicy != "" || sanitized.AI.EffectiveWritePolicy() != AIWriteAsk {
+		t.Fatalf("invalid WritePolicy = %q (effective %q) err=%v", sanitized.AI.WritePolicy, sanitized.AI.EffectiveWritePolicy(), err)
+	}
+}

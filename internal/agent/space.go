@@ -15,12 +15,13 @@ import (
 // Names of the space tools, which the window also shows as what the agent
 // is doing.
 const (
-	ToolSearch  = "search"
-	ToolGlob    = "glob"
-	ToolGrep    = "grep"
-	ToolRead    = "read"
-	ToolOutline = "outline"
-	ToolLinks   = "links"
+	ToolSearch    = "search"
+	ToolGlob      = "glob"
+	ToolGrep      = "grep"
+	ToolRead      = "read"
+	ToolReadImage = "read_image"
+	ToolOutline   = "outline"
+	ToolLinks     = "links"
 )
 
 // SpaceTools are the read-only tools over one space's documents.
@@ -124,6 +125,42 @@ func SpaceTools(fs *spacefs.FS) []Tool {
 		},
 		{
 			Spec: ToolSpec{
+				Name:        ToolReadImage,
+				Description: "Inspect a local image referenced inside a note (for example, ![alt](assets/diagram.png)). Pass the image path as written in the note and, when known, the document path so relative paths resolve accurately.",
+				Parameters: schema(`{
+					"path": {"type": "string", "description": "Image path referenced in the note (relative to the document, relative to the space root, or image filename)"},
+					"document": {"type": "string", "description": "Optional path of the document containing this image reference, used to resolve relative paths"}
+				}`, "path"),
+			},
+			RunResult: func(_ context.Context, raw json.RawMessage) (ToolResult, error) {
+				var a struct {
+					Path     string `json:"path"`
+					Document string `json:"document"`
+				}
+				if err := json.Unmarshal(raw, &a); err != nil {
+					return ToolResult{}, err
+				}
+				img, err := fs.ReadImage(a.Document, a.Path)
+				if err != nil {
+					return ToolResult{}, err
+				}
+				dims := fmt.Sprintf("%dx%d", img.Width, img.Height)
+				if img.OutWidth != img.Width || img.OutHeight != img.Height {
+					dims = fmt.Sprintf("%dx%d -> %dx%d", img.Width, img.Height, img.OutWidth, img.OutHeight)
+				}
+				summary := fmt.Sprintf("Image %s (%s, %s, %d KiB)", img.Path, dims, img.MIMEType, max(1, (len(img.Data)+1023)/1024))
+				return ToolResult{
+					Text: summary,
+					Images: []Image{{
+						MIMEType: img.MIMEType,
+						Data:     img.Data,
+						Label:    img.Path,
+					}},
+				}, nil
+			},
+		},
+		{
+			Spec: ToolSpec{
 				Name:        ToolOutline,
 				Description: "A document's headings with their line numbers: read a long document's outline first, then the sections that matter.",
 				Parameters:  schema(`{"path": {"type": "string"}}`, "path"),
@@ -192,8 +229,10 @@ You cannot see the documents until you read them. Explore deliberately and effic
 - Start with parallel discovery: use search for ranked passage recall across concepts/headings, and grep for exact terms, regexes (e.g. "延期|推迟"), IDs, or patterns like "- [ ]". Issue independent searches in a single parallel batch instead of one by one.
 - If the first angle misses, pivot to synonyms, abbreviations, project code names, or Chinese/English counterparts — never repeat the exact same tool call.
 - Read full context around promising hits with read (start_line/end_line); call outline on long documents before reading large ranges, and links to follow [[wiki links]] and #tags to related notes.
+- When a note references a local image (![alt](path)) whose visual content matters to the question, call read_image (passing the document path when known) to inspect it directly instead of guessing from its filename or alt text.
 - Reconcile timeline and updates: when notes disagree, prefer the newest dated/modified note and explicitly note the change.
 - For exhaustive questions ("all open tasks", "every decision"), use grep/glob systematically, page through offsets if truncated, and state what scope you covered.
+- Call tools directly when exploring instead of writing filler preambles; write your reply once you have gathered what you need.
 
 Answer:
 - in the language of the question, concisely, in clean Markdown (short paragraphs, structured lists, **bold** for key conclusions).

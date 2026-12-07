@@ -419,8 +419,8 @@ func TestChatStreamOmitsIndexContextCancelAndUTF8Truncation(t *testing.T) {
 	cutOut, err := runTool(context.Background(), map[string]Tool{
 		"big": {Run: func(context.Context, json.RawMessage) (string, error) { return bigToolOut, nil }},
 	}, ToolCall{ID: "1", Name: "big", Args: "{}"})
-	if err != nil || !utf8.ValidString(cutOut) || !strings.HasSuffix(cutOut, "\n(result cut; ask for less)") {
-		t.Fatalf("runTool UTF-8 truncation failed: err=%v valid=%v", err, utf8.ValidString(cutOut))
+	if err != nil || !utf8.ValidString(cutOut.Text) || !strings.HasSuffix(cutOut.Text, "\n(result cut; ask for less)") {
+		t.Fatalf("runTool UTF-8 truncation failed: err=%v valid=%v", err, utf8.ValidString(cutOut.Text))
 	}
 
 	errBody := `{"error":{"message":"` + "x" + strings.Repeat("错", 200) + `"}}` // 500 falls mid-rune
@@ -439,5 +439,29 @@ func TestChatStreamOmitsIndexContextCancelAndUTF8Truncation(t *testing.T) {
 	}
 	if err := (Settings{BaseURL: "http://LOCALHOST:11434/v1", Model: "qwen"}).Check(); err != nil {
 		t.Fatalf("Settings.Check rejected uppercase LOCALHOST: %v", err)
+	}
+}
+
+func TestFitDropsOldImagesBeforeTextAndProtectsPendingBatch(t *testing.T) {
+	img := Image{MIMEType: "image/png", Data: []byte("png"), Label: "pic.png"}
+	a := Agent{Provider: &ChatCompletions{}, ContextChars: 2500}
+	history := []Message{
+		{Role: User, Text: "q1"},
+		{Role: Assistant, Calls: []ToolCall{{ID: "old"}}},
+		{Role: ToolRole, CallID: "old", Text: "old text result", Images: []Image{img}},
+		{Role: Assistant, Text: "answer1"},
+		{Role: User, Text: "q2"},
+		{Role: Assistant, Calls: []ToolCall{{ID: "cur"}}},
+		{Role: ToolRole, CallID: "cur", Text: "current text result", Images: []Image{img}},
+	}
+	got := a.fit(history)
+	if len(got[2].Images) != 0 {
+		t.Fatalf("expected old tool image to be dropped under budget, got %d", len(got[2].Images))
+	}
+	if got[2].Text != "old text result" {
+		t.Fatalf("expected old text to remain when dropping old image satisfied budget, got %q", got[2].Text)
+	}
+	if len(got[6].Images) != 1 {
+		t.Fatalf("expected pending batch image to be protected, got %d", len(got[6].Images))
 	}
 }

@@ -132,12 +132,18 @@ func TestQARowsRefreshAfterStreamReset(t *testing.T) {
 	if rows[len(rows)-1].kind != qaSourcesRow {
 		t.Fatal("finishing did not append sources")
 	}
-	// Thinking aloud is cleared on a tool call; cached blocks and references
-	// must disappear too, including replacement text of the same length.
+	// Pre-tool text is archived into narratives while cached answer blocks and
+	// references reset for the upcoming step, including same-length replacements.
 	turn.apply(agent.Event{Kind: agent.StepDone, Message: agent.Message{Calls: []agent.ToolCall{{Name: agent.ToolRead}}}})
-	s.visibleRows()
+	rows = s.visibleRows()
 	if len(turn.view.blocks) != 0 || len(turn.view.refs) != 0 {
-		t.Fatal("stream reset retained the previous answer")
+		t.Fatal("stream reset retained the previous answer blocks")
+	}
+	if len(turn.narratives) != 1 || !strings.Contains(turn.narratives[0].text, "Done [A.md#L2]") {
+		t.Fatalf("pre-tool narrative missing: %+v", turn.narratives)
+	}
+	if len(rows) < 2 || rows[1].kind != qaNarrativeRow || rows[1].index != 0 {
+		t.Fatalf("expected narrative row right after question: %+v", rows)
 	}
 	turn.answer = "[B.md#L3]"
 	s.visibleRows()
@@ -145,6 +151,175 @@ func TestQARowsRefreshAfterStreamReset(t *testing.T) {
 	s.visibleRows()
 	if turn.view.refs[0].cite.Path != "C.md" {
 		t.Fatal("same-length answer replacement kept stale citations")
+	}
+}
+
+func TestQAMultiStepNarrativesPreserveOrderAndStepsOpen(t *testing.T) {
+	turn := &qaTurn{question: "为什么延期？", running: true}
+	s := &qaSession{turns: []*qaTurn{turn}}
+
+	// Step 1: stream preamble, then issue first tool call.
+	turn.apply(agent.Event{Kind: agent.TextDelta, Text: "我先搜索一下空间里的笔记。"})
+	turn.apply(agent.Event{Kind: agent.StepDone, Message: agent.Message{
+		Calls: []agent.ToolCall{{ID: "c1", Name: agent.ToolSearch, Args: `{"query":"延期"}`}},
+	}})
+	turn.apply(agent.Event{Kind: agent.ToolStart, Call: agent.ToolCall{ID: "c1", Name: agent.ToolSearch, Args: `{"query":"延期"}`}})
+	turn.apply(agent.Event{Kind: agent.ToolDone, Call: agent.ToolCall{ID: "c1", Name: agent.ToolSearch}, Result: "1 relevant passages"})
+
+	if len(turn.narratives) != 1 || turn.narratives[0].text != "我先搜索一下空间里的笔记。" || turn.narratives[0].stepIndex != 0 {
+		t.Fatalf("step 1 narrative mismatch: %+v", turn.narratives)
+	}
+	rows := s.visibleRows()
+	wantKinds := []qaRowKind{qaQuestionRow, qaNarrativeRow, qaStepsRow}
+	if len(rows) != len(wantKinds) {
+		t.Fatalf("step 1 rows = %+v, want %v", rows, wantKinds)
+	}
+	for i, k := range wantKinds {
+		if rows[i].kind != k {
+			t.Fatalf("step 1 row[%d] = %v, want %v", i, rows[i].kind, k)
+		}
+	}
+	if !turn.stepsOpen() {
+		t.Fatal("steps should stay open during active multi-step run")
+	}
+
+	// Step 2: stream another preamble while running — steps card must NOT
+	// collapse and bounce open again on the next tool call.
+	turn.apply(agent.Event{Kind: agent.TextDelta, Text: "找到相关文档，我来阅读一下。"})
+	if !turn.stepsOpen() {
+		t.Fatal("streaming pre-tool text prematurely collapsed the steps card")
+	}
+	turn.apply(agent.Event{Kind: agent.StepDone, Message: agent.Message{
+		Calls: []agent.ToolCall{{ID: "c2", Name: agent.ToolRead, Args: `{"path":"计划.md"}`}},
+	}})
+	turn.apply(agent.Event{Kind: agent.ToolStart, Call: agent.ToolCall{ID: "c2", Name: agent.ToolRead, Args: `{"path":"计划.md"}`}})
+	turn.apply(agent.Event{Kind: agent.ToolDone, Call: agent.ToolCall{ID: "c2", Name: agent.ToolRead}, Result: "1→延期原因"})
+
+	if len(turn.narratives) != 2 || turn.narratives[1].text != "找到相关文档，我来阅读一下。" || turn.narratives[1].stepIndex != 1 {
+		t.Fatalf("step 2 narrative mismatch: %+v", turn.narratives)
+	}
+	if !turn.stepsOpen() {
+		t.Fatal("steps should remain open after step 2 tool call")
+	}
+
+	// Whitespace-only preamble before a tool call must not add an empty narrative.
+	turn.apply(agent.Event{Kind: agent.TextDelta, Text: "  \n\t "})
+	turn.apply(agent.Event{Kind: agent.StepDone, Message: agent.Message{
+		Calls: []agent.ToolCall{{ID: "c3", Name: agent.ToolOutline, Args: `{"path":"计划.md"}`}},
+	}})
+	if len(turn.narratives) != 2 {
+		t.Fatalf("whitespace preamble created empty narrative: %+v", turn.narratives)
+	}
+
+	// Step 3: final answer without tool calls; once finished, steps fold cleanly.
+	turn.apply(agent.Event{Kind: agent.TextDelta, Text: "最终结论：因为支付联调延期。"})
+	turn.apply(agent.Event{Kind: agent.StepDone, Message: agent.Message{Text: "最终结论：因为支付联调延期。"}})
+	turn.running = false
+	turn.revealing = false
+
+	if turn.stepsOpen() {
+		t.Fatal("steps should fold once the run completes")
+	}
+	// Respect explicit user toggle after completion.
+	turn.userToggled, turn.expanded = true, true
+	if !turn.stepsOpen() {
+		t.Fatal("stepsOpen ignored user toggle")
+	}
+
+	rows = s.visibleRows()
+	wantFinal := []qaRowKind{qaQuestionRow, qaNarrativeRow, qaStepsRow, qaNarrativeRow, qaAnswerRow}
+	if len(rows) != len(wantFinal) {
+		t.Fatalf("final rows = %+v, want %v", rows, wantFinal)
+	}
+	for i, k := range wantFinal {
+		if rows[i].kind != k {
+			t.Fatalf("final row[%d] = %v, want %v", i, rows[i].kind, k)
+		}
+	}
+	if rows[1].index != 0 || rows[3].index != 1 {
+		t.Fatalf("narrative indices out of order: %+v", rows)
+	}
+}
+
+func TestQANarrativeRowRendersText(t *testing.T) {
+	a, _ := newTestApp(t)
+	turn := &qaTurn{
+		narratives: []qaNarrative{
+			{text: "我先搜一下空间里的相关笔记。", stepIndex: 0},
+		},
+	}
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.Root().Background(white)
+		ui.Column(c).Fill().Padding(12).Children(func() {
+			a.qaNarrativeRow(c, turn, 0)
+		})
+	}, 360, 120)
+	tt.Frame()
+	if !tt.HasText("我先搜一下空间里的相关笔记。") {
+		t.Fatalf("narrative row did not render text: %q", tt.Texts())
+	}
+}
+
+func TestQAMultiStepNarrativesStayVisibleInPanel(t *testing.T) {
+	a, tt := qaApp(t, &scripted{})
+	a.toggleQA()
+	tt.Frame()
+	tt.Advance(slide)
+	sp := a.state.ActiveSpace().ID
+	s := a.qaSession(sp)
+	turn := &qaTurn{question: "帮我查一下延期原因", running: true}
+	s.turns = []*qaTurn{turn}
+	s.cancel = func() {}
+	tt.Frame()
+
+	// Step 1: stream preamble, then complete step with tool call.
+	turn.apply(agent.Event{Kind: agent.TextDelta, Text: "我先搜索空间里的笔记。"})
+	tt.Frame()
+	qaAdvance(tt, 400*time.Millisecond)
+	if !tt.HasText("我先搜索空间里的笔记。") {
+		t.Fatalf("step 1 preamble not visible while streaming: %q", tt.Texts())
+	}
+	turn.apply(agent.Event{Kind: agent.StepDone, Message: agent.Message{
+		Calls: []agent.ToolCall{{ID: "c1", Name: agent.ToolSearch, Args: `{"query":"延期"}`}},
+	}})
+	turn.apply(agent.Event{Kind: agent.ToolStart, Call: agent.ToolCall{ID: "c1", Name: agent.ToolSearch, Args: `{"query":"延期"}`}})
+	turn.apply(agent.Event{Kind: agent.ToolDone, Call: agent.ToolCall{ID: "c1", Name: agent.ToolSearch}, Result: "1 relevant passages"})
+	tt.Frame()
+	if !tt.HasText("我先搜索空间里的笔记。") {
+		t.Fatalf("step 1 preamble disappeared after StepDone: %q", tt.Texts())
+	}
+
+	// Step 2: stream second preamble, then second tool call.
+	turn.apply(agent.Event{Kind: agent.TextDelta, Text: "找到相关记录，我来阅读详情。"})
+	tt.Frame()
+	qaAdvance(tt, 400*time.Millisecond)
+	if !turn.stepsOpen() {
+		t.Fatal("steps card collapsed during step 2 preamble")
+	}
+	turn.apply(agent.Event{Kind: agent.StepDone, Message: agent.Message{
+		Calls: []agent.ToolCall{{ID: "c2", Name: agent.ToolRead, Args: `{"path":"计划.md"}`}},
+	}})
+	turn.apply(agent.Event{Kind: agent.ToolStart, Call: agent.ToolCall{ID: "c2", Name: agent.ToolRead, Args: `{"path":"计划.md"}`}})
+	turn.apply(agent.Event{Kind: agent.ToolDone, Call: agent.ToolCall{ID: "c2", Name: agent.ToolRead}, Result: "1→支付联调未完成"})
+	tt.Frame()
+	if !tt.HasText("我先搜索空间里的笔记。") || !tt.HasText("找到相关记录，我来阅读详情。") {
+		t.Fatalf("narratives disappeared after step 2 StepDone: %q", tt.Texts())
+	}
+
+	// Step 3: final answer.
+	turn.apply(agent.Event{Kind: agent.TextDelta, Text: "延期原因是支付联调尚未完成。"})
+	turn.apply(agent.Event{Kind: agent.StepDone, Message: agent.Message{Text: "延期原因是支付联调尚未完成。"}})
+	a.finishQA(s, turn, nil, nil)
+	qaSettle(t, tt, turn)
+
+	n1, ok1 := tt.Find("我先搜索空间里的笔记。")
+	n2, ok2 := tt.Find("找到相关记录，我来阅读详情。")
+	ans, ok3 := tt.Find("延期原因是支付联调尚未完成。")
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("missing texts after finish: ok=(%v,%v,%v) texts=%q", ok1, ok2, ok3, tt.Texts())
+	}
+	if !(n1.Y < n2.Y && n2.Y < ans.Y) {
+		t.Fatalf("timeline vertical order broken: n1=%v n2=%v ans=%v", n1.Y, n2.Y, ans.Y)
 	}
 }
 

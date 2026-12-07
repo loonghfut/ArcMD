@@ -9,8 +9,10 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,7 +42,7 @@ import (
 )
 
 // Version is ArcMD's version, which plugins' engines are checked against.
-const Version = "0.6.1"
+const Version = "0.7.0"
 
 // Config says where ArcMD keeps its files.
 type Config struct {
@@ -86,6 +89,7 @@ type spaceSession struct {
 	// a favorite of another space, which it shows again on coming back.
 	doc           *document
 	tree          ui.ScrollState
+	stickyNewDoc  bool
 	split         *splitGroup
 	splitShown    bool
 	splitDeferred bool
@@ -356,14 +360,20 @@ type App struct {
 	cachedReserved       []editor.Combo
 	cachedBookmarkKey    string
 
-	dbPeek            dbPeekState
-	pageDBCache       map[string]*pageDBEntry
-	embedDBs          map[string]*embedDBEntry
-	dbViewListCache   map[string]*sidebarDBMeta
-	dbThumbCache      map[string]cachedImage
-	dbThumbOrder      []string
-	dbViewRename      sidebarDBViewRename
-	pagePropsExpanded map[string]bool
+	dbPeek             dbPeekState
+	pageDBCache        map[string]*pageDBEntry
+	embedDBs           map[string]*embedDBEntry
+	dbViewListCache    map[string]*sidebarDBMeta
+	webClipModal       webClipModalState
+	webClipMu          sync.Mutex
+	webClipSess        *mygo.Session
+	webClipFetch       func(context.Context, string) (clipper.WebClipPage, error)
+	webClipImageClient *http.Client
+	openWebClipLogin   func(string)
+	dbThumbCache       map[string]cachedImage
+	dbThumbOrder       []string
+	dbViewRename       sidebarDBViewRename
+	pagePropsExpanded  map[string]bool
 
 	conflictsCache []persistedConflict
 	conflictsValid bool

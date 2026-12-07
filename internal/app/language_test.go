@@ -11,7 +11,7 @@ func TestEnglishInterface(t *testing.T) {
 	a, tt := newTestApp(t)
 	t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
 	tt.Frame()
-	if !tt.HasText("新建") {
+	if _, ok := tt.Access("新建"); !ok {
 		t.Fatal("Chinese by default")
 	}
 	a.openSettings(tabAppearance)
@@ -21,7 +21,9 @@ func TestEnglishInterface(t *testing.T) {
 	}
 	a.settingsOpen = false
 	tt.Frame()
-	if !i18n.English() || !tt.HasText("New") || tt.HasText("新建") {
+	_, hasEN := tt.Access("New")
+	_, hasZH := tt.Access("新建")
+	if !i18n.English() || !hasEN || hasZH {
 		t.Fatal("the interface shows English", tt.Texts())
 	}
 	saved, _ := (prefs.Store{Path: a.prefStore.Path}).Load()

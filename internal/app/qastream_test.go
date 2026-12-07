@@ -153,12 +153,17 @@ func TestQAToolResetDiscardsQueuedPresentation(t *testing.T) {
 	turn := &qaTurn{running: true}
 	s.turns = []*qaTurn{turn}
 	tt.Frame()
-	turn.apply(agent.Event{Kind: agent.TextDelta, Text: strings.Repeat("旧的思考", 60)})
+	preamble := strings.Repeat("旧的思考", 60)
+	turn.apply(agent.Event{Kind: agent.TextDelta, Text: preamble})
 	tt.Frame()
 	qaAdvance(tt, 160*time.Millisecond)
 	oldFade := turn.view.blocks[0].fade
-	// A tool call and replacement answer can also share a single frame.
+	// A tool call archives the pre-tool narrative and resets the live answer
+	// stream for the next step.
 	turn.apply(agent.Event{Kind: agent.StepDone, Message: agent.Message{Calls: []agent.ToolCall{{Name: agent.ToolRead}}}})
+	if len(turn.narratives) != 1 || turn.narratives[0].text != preamble || turn.narratives[0].stepIndex != 0 {
+		t.Fatalf("pre-tool text was not archived as narrative: %+v", turn.narratives)
+	}
 	turn.apply(agent.Event{Kind: agent.TextDelta, Text: "新的答案"})
 	tt.Frame()
 	qaAdvance(tt, 160*time.Millisecond)

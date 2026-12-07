@@ -412,6 +412,19 @@ func (a *App) ctlClipUploadAsset(raw []byte) (any, error) {
 			docDir = ""
 		}
 	}
+	relURL, storedRel, err := a.writeSpaceImageAsset(sp, docDir, docPath, safeName, data)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"space":      sp.Name,
+		"relUrl":     relURL,
+		"storedPath": storedRel,
+		"bytes":      len(data),
+	}, nil
+}
+
+func (a *App) writeSpaceImageAsset(sp *space.Space, docDir, docPath, safeName string, data []byte) (relURL, storedRel string, err error) {
 	dest := resolveDocAssetDest(sp, docDir, docPath)
 	writeDir, urlDir, folderMode := dest.writeDir, dest.urlDir, dest.folderMode
 
@@ -423,49 +436,39 @@ func (a *App) ctlClipUploadAsset(raw []byte) (any, error) {
 		if i > 1 {
 			cand = fmt.Sprintf("%s-%d%s", stem, i, ext)
 		}
-		storedRel := path.Join(writeDir, cand)
+		storedRel = path.Join(writeDir, cand)
 		full, rErr := vault.Resolve(sp.Root, storedRel)
 		if rErr != nil {
-			return nil, rErr
+			return "", "", rErr
 		}
 		if fi, stErr := os.Lstat(full); stErr == nil {
 			if fi.Mode().IsRegular() && fi.Size() == int64(len(data)) {
 				if existing, rErr := os.ReadFile(full); rErr == nil && bytes.Equal(existing, data) {
-					relURL := escapeImagePath(path.Join(urlDir, cand))
+					relURL = escapeImagePath(path.Join(urlDir, cand))
 					if folderMode {
 						relURL = docRelativeURL(docDir, path.Join(urlDir, cand))
 					}
-					return map[string]any{
-						"space":      sp.Name,
-						"relUrl":     relURL,
-						"storedPath": storedRel,
-						"bytes":      len(data),
-					}, nil
+					return relURL, storedRel, nil
 				}
 			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return nil, err
+			return "", "", err
 		}
 		if err := fsutil.CreateFileAtomic(full, data, 0o644); err != nil {
 			if errors.Is(err, fs.ErrExist) {
 				continue
 			}
-			return nil, err
+			return "", "", err
 		}
 		a.markSelfWrite(full)
 		a.invalidateResolvedImages()
-		relURL := escapeImagePath(path.Join(urlDir, cand))
+		relURL = escapeImagePath(path.Join(urlDir, cand))
 		if folderMode {
 			relURL = docRelativeURL(docDir, path.Join(urlDir, cand))
 		}
-		return map[string]any{
-			"space":      sp.Name,
-			"relUrl":     relURL,
-			"storedPath": storedRel,
-			"bytes":      len(data),
-		}, nil
+		return relURL, storedRel, nil
 	}
 }
 

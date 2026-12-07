@@ -162,56 +162,9 @@ func (a *App) bookCorner(c *ui.Context, d *document) {
 	if d == nil || !d.isBook() || d.book == nil {
 		return
 	}
-	t := c.Theme()
-	ui.Row(c.Key("book-corner")).Gap(2).AlignItems(ui.Center).Children(func() {
-		if a.showPageZoomButton(d) {
-			a.pageZoomButton(c, d)
-		}
-		if a.canAdjustPageWidth(d) {
-			a.pageWidthButton(c, d)
-		}
-		if d.book.IsEPUB() && d.book.ChapterCount() > 0 {
-			ui.Row(c.Key("book-chapters")).Height(28).PaddingX(8).Radius(7).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf(i18n.T("第 %d / %d 章"), d.book.CurrentChapter+1, d.book.ChapterCount())).
-					FontSize(12.5).TextColor(t.TextMuted).NoWrap()
-			})
-		}
-		side := iconButton(c, "book-outline", iconSidebar, i18n.T("目录"), a.withKey(i18n.T("目录"), "outline"), d.book.ChapterCount() == 0)
-		if d.book.SidebarOpen {
-			side.Background(glass(t))
-		}
-		if side.Clicked() {
-			d.book.ToggleOutline()
-		}
-		find := iconButton(c, "book-find", iconSearch, i18n.T("在文档中查找"), i18n.T("在文档中查找")+"  ⌘F", d.book.ChapterCount() == 0)
-		if d.book.FindOpen {
-			find.Background(glass(t))
-		}
-		if find.Clicked() {
-			if d.book.FindOpen {
-				d.book.FindOpen = false
-			} else {
-				d.book.OpenFind()
-			}
-		}
-		if d.book.IsHTML() {
-			srcTip := i18n.T("查看 HTML 源码")
-			if d.book.ShowSource {
-				srcTip = i18n.T("返回阅读视图")
-			}
-			srcBtn := iconButton(c, "book-source", iconCode, srcTip, srcTip, false)
-			if d.book.ShowSource {
-				srcBtn.Background(glass(t))
-			}
-			if srcBtn.Clicked() {
-				d.book.ToggleSource()
-			}
-			brBtn := iconButton(c, "book-browser", iconExternalLink, i18n.T("在默认浏览器中打开"), i18n.T("在默认浏览器中打开"), false)
-			if brBtn.Clicked() {
-				a.openBookInBrowserFor(d, "")
-			}
-		}
-	})
+	if a.showPageZoomButton(d) {
+		a.pageZoomButton(c, d)
+	}
 }
 
 func (a *App) saveBookAsMarkdown(d *document) {

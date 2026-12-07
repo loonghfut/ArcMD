@@ -513,6 +513,10 @@ func (a *App) moreMenu(c *ui.Context) {
 		importTrigger, importRowID := actionRow(m.SubmenuItem(), iconDownload, i18n.T("导入数据"), "", sp == nil || sp.IsExternal(), true)
 		m.Submenu(importTrigger, func(subPanel ui.Element) {
 			withSubmenuPanel(importRowID, subPanel, 0, func() {
+				if r, _ := actionRow(m.Item(), iconLink, i18n.T("从网页链接导入…"), "", false, false); r.Clicked() {
+					a.openWebClipModal(a.currentDir(), "")
+				}
+				divider()
 				if r, _ := actionRow(m.Item(), iconFolder, i18n.T("导入文件夹…"), "", false, false); r.Clicked() {
 					a.pickAndImportFolder()
 				}

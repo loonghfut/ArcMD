@@ -260,12 +260,86 @@ func styleAtRange(runs []Run, start, a, z int) Style {
 	return Style{}
 }
 
-func (e *Engine) CurrentStyle() Style {
-	if e.Explicit {
-		return e.Typing
+func intersectStyle(a, b Style) Style {
+	out := Style{
+		NoMath:    a.NoMath && b.NoMath,
+		Bold:      a.Bold && b.Bold,
+		Italic:    a.Italic && b.Italic,
+		Underline: a.Underline && b.Underline,
+		Strike:    a.Strike && b.Strike,
+		Code:      a.Code && b.Code,
+		Kbd:       a.Kbd && b.Kbd,
 	}
-	leaf := e.LeafAt(min(e.Anchor, e.Caret))
-	return styleAtRange(leaf.Block.Runs, leaf.Start, e.Anchor, e.Caret)
+	if a.Script == b.Script {
+		out.Script = a.Script
+	}
+	if a.Link == b.Link {
+		out.Link = a.Link
+	}
+	if a.Color == b.Color {
+		out.Color = a.Color
+	}
+	if a.Highlight == b.Highlight {
+		out.Highlight = a.Highlight
+	}
+	if a.Annotation == b.Annotation {
+		out.Annotation = a.Annotation
+		if a.AnnotationColor == b.AnnotationColor {
+			out.AnnotationColor = a.AnnotationColor
+		}
+	}
+	return out
+}
+
+func accumulateRangeStyle(runs []Run, leafStart, lo, hi int, out Style, seen bool) (Style, bool) {
+	position := leafStart
+	for _, run := range runs {
+		runStart := position
+		position += Len(run.Text)
+		if position == runStart || position <= lo || runStart >= hi {
+			continue
+		}
+		if !seen {
+			out, seen = run.Style, true
+		} else {
+			out = intersectStyle(out, run.Style)
+		}
+		if out == (Style{}) {
+			return Style{}, true
+		}
+	}
+	return out, seen
+}
+
+func (e *Engine) CurrentStyle() Style {
+	if e.Anchor == e.Caret {
+		if e.Explicit {
+			return e.Typing
+		}
+		leaf := e.LeafAt(e.Caret)
+		return styleAtRange(leaf.Block.Runs, leaf.Start, e.Anchor, e.Caret)
+	}
+	a, z := min(e.Anchor, e.Caret), max(e.Anchor, e.Caret)
+	e.ensureIndex()
+	firstIdx := e.unitIndex.containing(a)
+	lastIdx := e.unitIndex.containing(z)
+	var out Style
+	seen := false
+	for i := firstIdx; i <= lastIdx; i++ {
+		leaf := e.leafAtIndex(i)
+		lo, hi := max(a, leaf.Start), min(z, leaf.End)
+		if hi <= lo {
+			continue
+		}
+		out, seen = accumulateRangeStyle(leaf.Block.Runs, leaf.Start, lo, hi, out, seen)
+		if seen && out == (Style{}) {
+			return Style{}
+		}
+	}
+	if !seen {
+		return Style{}
+	}
+	return out
 }
 
 func (e *Engine) Replace(a, z int, text string) {

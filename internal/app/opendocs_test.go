@@ -128,7 +128,7 @@ func TestCloseLastOpen(t *testing.T) {
 	if a.doc != nil || sp.LastOpen != "" {
 		t.Fatalf("doc %v, last %q", a.doc, sp.LastOpen)
 	}
-	if !tt.HasText("搜索或打开文档") {
+	if !tt.HasText("主页") {
 		t.Fatal("no empty address")
 	}
 

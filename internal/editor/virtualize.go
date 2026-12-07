@@ -1273,12 +1273,7 @@ func (e *Editor) materializeRows(targets []int, theme *ui.Theme) int {
 		if hi, hasH := e.handleIDs[b.ID]; hasH {
 			hd := e.indexedHandle(hi)
 			prevY := hd.rect.Y
-			if r.codeFolded {
-				hd.rect.Y = origY + codeHeaderHeight(e.zoomFactor())/2 - 12
-			} else {
-				caret := cached.layout.Caret(0)
-				hd.rect.Y = r.y + caret.Y + max(caret.H, 20)/2 - 12
-			}
+			hd.rect.Y = e.blockHandleY(origY, *r)
 			handleShift = hd.rect.Y - prevY
 		}
 		dy := newH - origH

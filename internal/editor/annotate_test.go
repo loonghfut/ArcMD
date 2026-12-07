@@ -265,14 +265,20 @@ func TestReadOnlyTypingSaysWhy(t *testing.T) {
 
 func TestCornerCountsTheSelection(t *testing.T) {
 	e := New("你好 world")
-	tt := ui.NewTester(func(c *ui.Context) { e.Corner(c) }, 400, 40)
+	tt := ui.NewTester(func(c *ui.Context) {
+		w, _ := c.Size()
+		ui.Column(c).Fill().Children(func() {
+			e.Corner(c)
+			View(c, e, Options{Width: w, Theme: c.Theme(), ShowWordBadge: true})
+		})
+	}, 600, 400)
 	tt.Frame()
 	if !tt.HasText("3 字") {
-		t.Fatal("total")
+		t.Fatal("total", tt.Texts())
 	}
 	e.SetSelection(0, 2)
 	tt.Frame()
 	if !tt.HasText("已选 2 / 3 字") {
-		t.Fatal("selection count")
+		t.Fatal("selection count", tt.Texts())
 	}
 }

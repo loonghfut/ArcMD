@@ -29,7 +29,13 @@ func (a *App) qaAnswerBlock(c *ui.Context, spaceID string, s *qaSession, turn *q
 	case qaRule:
 		ui.Box(c).Height(1).Background(separator(t)).PaddingY(7)
 	case qaCodeBlock:
-		ui.Column(c).Opacity(qaFadeAlpha(c.Now(), b.fade.blockBirth)).Children(func() { qaMarkdownCode(c, b) })
+		ui.Column(c).Opacity(qaFadeAlpha(c.Now(), b.fade.blockBirth)).Children(func() {
+			if isQAMermaidLang(b.language) {
+				a.qaMermaidCard(c, turn, b)
+			} else {
+				qaMarkdownCode(c, b)
+			}
+		})
 	case qaHeading:
 		text("text", b.runs, t.Text, b.size).FontSize(b.size).FontWeight(700).LineHeight(1.38).Padding(7, 0, 7, 0)
 	case qaQuote:
@@ -260,8 +266,10 @@ func qaWebLink(url string) bool {
 }
 
 type qaCodeCardState struct {
-	folded   bool
-	copiedAt time.Time
+	folded     bool
+	showSource bool
+	canvasW    float32
+	copiedAt   time.Time
 }
 
 var (

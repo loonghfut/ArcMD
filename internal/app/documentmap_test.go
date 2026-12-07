@@ -16,15 +16,24 @@ import (
 
 const mapSample = "# 阅读笔记\n\n普通正文，包含 ==重点==、**粗体** 和 `行内代码`。\n\n## 算法\n\n```go\nfunc sum(a, b int) int {\n    return a + b\n}\n```\n\n## 公式\n\n$$\nE = mc^2\n$$\n\n## 实验\n\n| 组别 | 得分 |\n| --- | ---: |\n| A | 12 |\n| B | 24 |"
 
+func toggleMindMapFromMoreMenu(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if err := tt.Click("更多"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("思维导图"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+}
+
 func TestDocumentMapToggleAndJump(t *testing.T) {
 	a, tt := newTestApp(t)
 	openSample(t, a, "Map.arcmd", mapSample)
 	tt.Frame()
 	rev := a.doc.ed.Revision()
-	if err := tt.Click("思维导图"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	toggleMindMapFromMoreMenu(t, tt)
 	tt.Frame()
 	if a.doc.mindMap == nil {
 		t.Fatal("missing map")
@@ -117,10 +126,7 @@ func TestDocumentMapLayoutPreference(t *testing.T) {
 	a, tt := newTestApp(t)
 	openSample(t, a, "Layout.arcmd", "# Root\n\n## First\n\nOne\n\n## Second\n\nTwo")
 	tt.Frame()
-	if err := tt.Click("思维导图"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	toggleMindMapFromMoreMenu(t, tt)
 	tt.Frame()
 	if a.prefs.MindMapBothSides {
 		t.Fatal("new installations must open on one side")
@@ -136,12 +142,8 @@ func TestDocumentMapLayoutPreference(t *testing.T) {
 	if err != nil || !saved.MindMapBothSides {
 		t.Fatalf("layout not saved: %v", err)
 	}
-	if err := tt.Click("思维导图"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("思维导图"); err != nil {
-		t.Fatal(err)
-	}
+	toggleMindMapFromMoreMenu(t, tt)
+	toggleMindMapFromMoreMenu(t, tt)
 	if err := tt.Click("单侧布局"); err != nil {
 		t.Fatal(err)
 	}
@@ -154,9 +156,7 @@ func TestDocumentMapFollowsCaretIntoTable(t *testing.T) {
 	a, tt := newTestApp(t)
 	openSample(t, a, "Navigation.arcmd", "# Navigation\n\n"+strings.Repeat("A paragraph.\n\n", 45)+"## End\n\n| A | B |\n| --- | --- |\n| 1 | 2 |")
 	tt.Frame()
-	if err := tt.Click("思维导图"); err != nil {
-		t.Fatal(err)
-	}
+	toggleMindMapFromMoreMenu(t, tt)
 	d := a.doc.ed
 	d.SetSelection(d.Len(), d.Len())
 	tt.Frame()
@@ -171,9 +171,7 @@ func TestMapDividerAdjustsRichWidth(t *testing.T) {
 	a, tt := newTestApp(t)
 	openSample(t, a, "Divider.arcmd", mapSample)
 	tt.Frame()
-	if err := tt.Click("思维导图"); err != nil {
-		t.Fatal(err)
-	}
+	toggleMindMapFromMoreMenu(t, tt)
 	h, ok := tt.Find("调整思维导图宽度")
 	if !ok {
 		t.Fatal("missing divider")
@@ -339,9 +337,7 @@ func TestDocumentMapNodeAndCanvasContextMenus(t *testing.T) {
 		a.toggleSidebar()
 	}
 	tt.Frame()
-	if err := tt.Click("思维导图"); err != nil {
-		t.Fatal(err)
-	}
+	toggleMindMapFromMoreMenu(t, tt)
 	settle(tt)
 
 	// 1. Focus branch (drill down) & breadcrumb exit.

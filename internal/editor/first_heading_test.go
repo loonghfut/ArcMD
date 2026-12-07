@@ -380,3 +380,51 @@ func TestOutlineSectionMoveMindMapAndExportWithFirstH2(t *testing.T) {
 	vp := pw.NewVectorPage(595, 842)
 	single.ExportVectorPage(vp, Options{Width: 794, Theme: ui.LightTheme()}, 0, 1000, 0, 1, []float32{0}, 794, 1123, 48)
 }
+
+func TestHeadingMixedBoldEmojiSelectionToggle(t *testing.T) {
+	for _, src := range []string{"#### **🪵**水阀", "#### **🪵** 水阀"} {
+		t.Run(src, func(t *testing.T) {
+			e, tt := newTester(src)
+			focus(e, tt)
+			leaf := e.Doc.Leaves()[0]
+			e.SetSelection(leaf.Start, leaf.End)
+
+			spanWeights := func() []int {
+				b := e.Doc.Blocks[0]
+				font := e.blockMetrics(b, 800, false).font
+				var got []int
+				for _, sp := range e.blockSpans(b, font, false, ui.LightTheme()) {
+					w := sp.Weight
+					if w == 0 {
+						w = font.Weight
+					}
+					got = append(got, w)
+				}
+				return got
+			}
+
+			if e.CurrentStyle().Bold {
+				t.Fatalf("mixed heading selection reported Bold=true")
+			}
+			if got := spanWeights(); !slices.Equal(got, []int{600, 400}) {
+				t.Fatalf("initial span weights = %v, want [600 400]", got)
+			}
+
+			tt.Key(ui.Cmd, ui.KeyB)
+			if !e.CurrentStyle().Bold {
+				t.Fatalf("after first Cmd+B: CurrentStyle().Bold = false")
+			}
+			if got := spanWeights(); !slices.Equal(got, []int{600}) {
+				t.Fatalf("after first Cmd+B: span weights = %v, want [600]", got)
+			}
+
+			tt.Key(ui.Cmd, ui.KeyB)
+			if e.CurrentStyle().Bold {
+				t.Fatalf("after second Cmd+B: CurrentStyle().Bold = true")
+			}
+			if got := spanWeights(); !slices.Equal(got, []int{400}) {
+				t.Fatalf("after second Cmd+B: span weights = %v, want [400]", got)
+			}
+		})
+	}
+}

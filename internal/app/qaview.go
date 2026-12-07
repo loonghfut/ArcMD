@@ -221,6 +221,13 @@ func (a *App) qaPanel(c *ui.Context, targetW float32) {
 				ui.Text(c, i18n.T("助手")).FontWeight(600).NoWrap().IgnoreInput(true)
 				ui.Text(c, sp.Name).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0).IgnoreInput(true)
 				ui.Spacer(c)
+				histBtn := iconButton(c, "qa-history", iconHistory, i18n.T("历史对话"), i18n.T("历史对话"), false)
+				if a.qa.historyOpen {
+					histBtn.Background(hoverFill(t)).AccessSelected(true)
+				}
+				if histBtn.Clicked() {
+					a.toggleQAHistory(sp.ID)
+				}
 				if iconButton(c, "qa-new", iconNewChat, i18n.T("新对话"), i18n.T("新对话"), len(s.turns) == 0).Clicked() {
 					a.clearQA()
 				}
@@ -229,7 +236,10 @@ func (a *App) qaPanel(c *ui.Context, targetW float32) {
 				}
 			})
 			ui.Column(c.Key("qa-card")).Grow(1).MinHeight(0).Radius(10).Background(glass(t)).
-				Border(1, t.Border.Alpha(0.35)).Clip().Children(func() { a.qaBody(c, sp.ID, sp.Name, s) })
+				Border(1, t.Border.Alpha(0.35)).Clip().Children(func() {
+				a.qaBody(c, sp.ID, sp.Name, s)
+				a.qaHistoryDrawer(c, sp.ID, s)
+			})
 		})
 	})
 }
@@ -275,6 +285,13 @@ func (a *App) qaMobileOverlay(c *ui.Context, t *ui.Theme, sp *space.Space) {
 				ui.Text(c, i18n.T("助手")).FontWeight(600).NoWrap().IgnoreInput(true)
 				ui.Text(c, sp.Name).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0).IgnoreInput(true)
 				ui.Spacer(c)
+				histBtn := iconButton(c, "qa-history", iconHistory, i18n.T("历史对话"), i18n.T("历史对话"), false)
+				if a.qa.historyOpen {
+					histBtn.Background(hoverFill(t)).AccessSelected(true)
+				}
+				if histBtn.Clicked() {
+					a.toggleQAHistory(sp.ID)
+				}
 				if iconButton(c, "qa-new", iconNewChat, i18n.T("新对话"), i18n.T("新对话"), len(s.turns) == 0).Clicked() {
 					a.clearQA()
 				}
@@ -283,7 +300,10 @@ func (a *App) qaMobileOverlay(c *ui.Context, t *ui.Theme, sp *space.Space) {
 				}
 			})
 			ui.Column(c.Key("qa-card")).Grow(1).MinHeight(0).Margin(0, 6, 6, 6).Radius(10).Background(glass(t)).
-				Border(1, t.Border.Alpha(0.35)).Clip().Children(func() { a.qaBody(c, sp.ID, sp.Name, s) })
+				Border(1, t.Border.Alpha(0.35)).Clip().Children(func() {
+				a.qaBody(c, sp.ID, sp.Name, s)
+				a.qaHistoryDrawer(c, sp.ID, s)
+			})
 		})
 	})
 }
@@ -317,6 +337,7 @@ func (a *App) qaBody(c *ui.Context, spaceID, name string, s *qaSession) {
 	})
 	wrap.Children(func() {
 		list := ui.List(c.Key("qa-scroll-"+spaceID), &s.list, len(rows)).Grow(1).MinHeight(0).Padding(14).
+			Scrollbars(false).
 			Label(i18n.T("助手对话")).ItemKey(func(i int) any { return rows[i] })
 		list.Rows(func(row ui.ListRow) {
 			c := row.Context
@@ -331,6 +352,8 @@ func (a *App) qaBody(c *ui.Context, spaceID, name string, s *qaSession) {
 					a.qaEmpty(c, name)
 				case qaQuestionRow:
 					a.qaQuestion(c, r.turn)
+				case qaNarrativeRow:
+					a.qaNarrativeRow(c, r.turn, r.index)
 				case qaStepsRow:
 					a.qaSteps(c, spaceID, r.turn)
 				case qaApprovalRow:
@@ -377,6 +400,7 @@ func (a *App) qaBody(c *ui.Context, spaceID, name string, s *qaSession) {
 				}
 			})
 		}
+		a.qaThreadTOC(c, spaceID, s, rows)
 	})
 	s.finishCitationFrame(c)
 	a.qaCitationPreview(c, s)
@@ -449,9 +473,14 @@ func (a *App) qaModeBar(c *ui.Context) {
 			seg("mode-ask", agent.ModeAsk, iconAsk, "仅问答")
 		})
 		ui.Spacer(c)
-		hint := i18n.T("可读写空间文档")
-		if mode == agent.ModeAsk {
+		hint := i18n.T("修改前会先确认")
+		switch {
+		case mode == agent.ModeAsk:
 			hint = i18n.T("只读检索回答")
+		case a.qaWritePolicy() == prefs.AIWriteAuto:
+			hint = i18n.T("可读写空间文档")
+		case a.state.ActiveSpace() != nil && a.qaSessionAllowsWrites(a.state.ActiveSpace().ID):
+			hint = i18n.T("本次会话已允许写入")
 		}
 		ui.Text(c, hint).FontSize(11).TextColor(t.TextMuted.Alpha(0.85)).SingleLine().Shrink(1).MinWidth(0)
 	})
@@ -616,8 +645,12 @@ func (a *App) qaApproval(c *ui.Context, turn *qaTurn) {
 			badgeIcon = iconCheck
 			badgeInk = t.Success
 		}
-		if ap.Path != "" {
-			statusText += " · " + ap.Path
+		displayPath := strings.TrimSpace(ap.Path)
+		if displayPath == "" {
+			displayPath = strings.TrimSpace(ap.Target)
+		}
+		if displayPath != "" {
+			statusText += " · " + displayPath
 		}
 		ui.Row(c.Key("approval-done")).Gap(7).Padding(6, 10).Radius(9).AlignItems(ui.Center).
 			Background(t.Text.Alpha(0.035)).Border(1, t.Border.Alpha(0.28)).Children(func() {
@@ -627,9 +660,15 @@ func (a *App) qaApproval(c *ui.Context, turn *qaTurn) {
 		return
 	}
 
-	tint := t.Warning
+	tint := t.Accent
+	badgeLabel := i18n.T("写入确认")
 	if ap.Destructive {
 		tint = t.Danger
+		badgeLabel = i18n.T("需确认")
+	}
+	displayPath := strings.TrimSpace(ap.Path)
+	if displayPath == "" {
+		displayPath = strings.TrimSpace(ap.Target)
 	}
 	ui.Column(c.Key("approval-card")).Gap(9).Padding(11, 12).Radius(11).
 		Background(tint.Alpha(0.075)).Border(1, tint.Alpha(0.32)).
@@ -642,32 +681,38 @@ func (a *App) qaApproval(c *ui.Context, turn *qaTurn) {
 				ui.Icon(c, iconAlert).FontSize(13).TextColor(tint)
 			})
 			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(t.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-			if ap.Destructive {
-				ui.Box(c.Key("risk")).Padding(2, 6).Radius(5).Background(tint.Alpha(0.14)).Shrink(0).Children(func() {
-					ui.Text(c, i18n.T("需确认")).FontSize(10.5).FontWeight(600).TextColor(tint).NoWrap()
-				})
-			}
+			ui.Box(c.Key("risk")).Padding(2, 6).Radius(5).Background(tint.Alpha(0.14)).Shrink(0).Children(func() {
+				ui.Text(c, badgeLabel).FontSize(10.5).FontWeight(600).TextColor(tint).NoWrap()
+			})
 		})
-		if ap.Path != "" {
+		if displayPath != "" {
 			ui.Row(c.Key("path")).Gap(6).Padding(5, 8).Radius(7).AlignItems(ui.Center).
 				Background(t.Text.Alpha(0.04)).Border(1, t.Border.Alpha(0.22)).Children(func() {
-				fileIcon(c, ap.Path, vault.Title(ap.Path), 13)
-				ui.Text(c, ap.Path).FontSize(12).FontWeight(500).TextColor(t.Text.Alpha(0.86)).
-					SingleLine().Grow(1).Shrink(1).MinWidth(0).Tooltip(ap.Path)
+				fileIcon(c, displayPath, vault.Title(displayPath), 13)
+				ui.Text(c, displayPath).FontSize(12).FontWeight(500).TextColor(t.Text.Alpha(0.86)).
+					SingleLine().Grow(1).Shrink(1).MinWidth(0).Tooltip(displayPath)
 			})
 		}
 		if detail := strings.TrimSpace(ap.Detail); detail != "" {
 			ui.Text(c, detail).FontSize(12).LineHeight(1.45).TextColor(t.TextMuted)
 		}
-		ui.Row(c.Key("btns")).Gap(8).AlignItems(ui.Center).Children(func() {
-			allowVariant := sbtnPrimary
+		ui.Row(c.Key("btns")).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 			if ap.Destructive {
-				allowVariant = sbtnDanger
+				if a.button(c, "approval-allow", i18n.T("允许"), sbtnDanger, false).Clicked() {
+					a.resolveQAApproval(turn, true)
+				}
+				if a.button(c, "approval-deny", i18n.T("拒绝"), sbtnSecondary, false).Clicked() {
+					a.resolveQAApproval(turn, false)
+				}
+				return
 			}
-			if a.button(c, "approval-allow", i18n.T("允许"), allowVariant, false).Clicked() {
+			if a.button(c, "approval-allow", i18n.T("允许"), sbtnPrimary, false).Clicked() {
 				a.resolveQAApproval(turn, true)
 			}
-			if a.button(c, "approval-deny", i18n.T("拒绝"), sbtnSecondary, false).Clicked() {
+			if a.button(c, "approval-session", i18n.T("本次会话允许"), sbtnSecondary, false).Clicked() {
+				a.resolveQAApprovalWithSession(turn, true, true)
+			}
+			if a.button(c, "approval-deny", i18n.T("拒绝"), sbtnGhost, false).Clicked() {
 				a.resolveQAApproval(turn, false)
 			}
 		})
@@ -968,7 +1013,7 @@ func (a *App) qaSteps(c *ui.Context, spaceID string, turn *qaTurn) {
 	actions := 0
 	for _, st := range turn.steps {
 		switch {
-		case st.call.Name == agent.ToolRead:
+		case st.call.Name == agent.ToolRead || st.call.Name == agent.ToolReadImage:
 			reads++
 		case isAssistantMutatingTool(st.call.Name):
 			actions++
@@ -1243,6 +1288,8 @@ func qaStepToolIcon(call agent.ToolCall) *ui.SVG {
 	switch call.Name {
 	case agent.ToolGlob:
 		return iconFolder
+	case agent.ToolReadImage:
+		return iconImage
 	case agent.ToolOutline:
 		return iconListTree
 	case agent.ToolLinks:

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,46 +16,131 @@ import (
 	"unicode/utf8"
 
 	"github.com/Ciao1019/ArcMD/internal/agent"
+	"github.com/Ciao1019/ArcMD/internal/fuzzy"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacefs"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
-// qaPendingApproval represents a destructive action awaiting user confirmation
-// inside the assistant chat stream.
+// qaPendingApproval represents a mutating or destructive action awaiting user
+// confirmation inside the assistant chat stream.
 type qaPendingApproval struct {
-	ID          string
-	Tool        string
-	Action      string
-	Title       string
-	Detail      string
-	Path        string
-	Destructive bool
-	resolved    bool
-	allowed     bool
-	ch          chan bool
+	ID             string
+	Tool           string
+	Action         string
+	Title          string
+	Detail         string
+	Path           string
+	Target         string
+	Destructive    bool
+	resolved       bool
+	allowed        bool
+	sessionAllowed bool
+	ch             chan bool
 }
 
 // qaActionCard records a completed write/export action performed by the
 // assistant, rendered as an interactive card with Open and Undo buttons.
 type qaActionCard struct {
-	ID            string
-	Tool          string
-	Action        string
-	Op            string
-	Title         string
-	Path          string
-	OutPath       string
-	Detail        string
-	SpaceID       string
-	Undoable      bool
-	Undone        bool
-	CreatedNew    bool
-	BeforeContent string
-	HasBefore     bool
+	ID                 string
+	Tool               string
+	Action             string
+	Op                 string
+	Title              string
+	Path               string
+	OutPath            string
+	Detail             string
+	SpaceID            string
+	Undoable           bool
+	Undone             bool
+	CreatedNew         bool
+	BeforeContent      string
+	HasBefore          bool
+	EmbedPath          string
+	EmbedBeforeContent string
+	HasEmbedBefore     bool
+}
+
+var (
+	qaSessionTrustMu sync.Mutex
+	qaSessionTrust   = map[*qaSession]bool{}
+)
+
+// qaWritePolicy returns the effective write permission policy for the assistant.
+func (a *App) qaWritePolicy() string {
+	if a == nil || a.prefs == nil {
+		return prefs.AIWriteAsk
+	}
+	return a.prefs.AI.EffectiveWritePolicy()
+}
+
+// qaSessionAllowsWritesFor reports whether a specific qaSession has been
+// granted session-wide approval for non-destructive writes.
+func (a *App) qaSessionAllowsWritesFor(s *qaSession) bool {
+	if s == nil {
+		return false
+	}
+	qaSessionTrustMu.Lock()
+	defer qaSessionTrustMu.Unlock()
+	return qaSessionTrust[s]
+}
+
+// qaSessionAllowsWrites reports whether the active session of spaceID has been
+// granted session-wide approval for non-destructive writes.
+func (a *App) qaSessionAllowsWrites(spaceID string) bool {
+	if a == nil || a.qa.sessions == nil {
+		return false
+	}
+	return a.qaSessionAllowsWritesFor(a.qa.sessions[spaceID])
+}
+
+func (a *App) setQASessionAllowsWrites(s *qaSession, allow bool) {
+	if s == nil {
+		return
+	}
+	qaSessionTrustMu.Lock()
+	defer qaSessionTrustMu.Unlock()
+	if allow {
+		qaSessionTrust[s] = true
+	} else {
+		delete(qaSessionTrust, s)
+	}
+	// Prune stale session pointers when the map grows.
+	if len(qaSessionTrust) > 64 && a != nil {
+		live := make(map[*qaSession]bool, len(a.qa.sessions))
+		for _, cur := range a.qa.sessions {
+			if cur != nil {
+				live[cur] = true
+			}
+		}
+		for k := range qaSessionTrust {
+			if !live[k] && k != s {
+				delete(qaSessionTrust, k)
+			}
+		}
+	}
+}
+
+func (a *App) qaSessionForTurn(turn *qaTurn) *qaSession {
+	if a == nil || turn == nil {
+		return nil
+	}
+	for _, s := range a.qa.sessions {
+		if s == nil {
+			continue
+		}
+		for _, t := range s.turns {
+			if t == turn {
+				return s
+			}
+		}
+	}
+	return nil
 }
 
 // qaMode returns the active assistant mode, defaulting to full Space Assistant.
@@ -188,12 +274,25 @@ func (a *App) qaApplySelectionQuickAction(kind string) {
 	}
 }
 
-// resolveQAApproval resolves the pending destructive-action approval on turn.
+// resolveQAApproval resolves the pending action approval on turn.
 func (a *App) resolveQAApproval(turn *qaTurn, allow bool) {
+	a.resolveQAApprovalWithSession(turn, allow, false)
+}
+
+// resolveQAApprovalWithSession resolves the pending approval on turn and, when
+// allowSession is true for a non-destructive action, grants session-wide
+// approval for subsequent non-destructive writes in the same conversation.
+func (a *App) resolveQAApprovalWithSession(turn *qaTurn, allow, allowSession bool) {
 	if turn == nil || turn.pendingApproval == nil || turn.pendingApproval.resolved {
 		return
 	}
 	pa := turn.pendingApproval
+	if allow && allowSession && !pa.Destructive {
+		if s := a.qaSessionForTurn(turn); s != nil {
+			a.setQASessionAllowsWrites(s, true)
+		}
+		pa.sessionAllowed = true
+	}
 	pa.resolved = true
 	pa.allowed = allow
 	turn.actionVer++
@@ -253,18 +352,29 @@ func (a *App) undoQAActionCard(card *qaActionCard) {
 		a.notify("空间已不存在")
 		return
 	}
+	reverted := false
+	if card.HasEmbedBefore && card.EmbedPath != "" {
+		if err := a.commitMarkdownForControl(sp, card.EmbedPath, card.EmbedBeforeContent); err != nil {
+			a.notify("无法撤销文档嵌入：%s", err.Error())
+			return
+		}
+		reverted = true
+	}
 	switch {
 	case card.HasBefore && card.Path != "":
 		if err := a.commitMarkdownForControl(sp, card.Path, card.BeforeContent); err != nil {
 			a.notify("无法撤销修改：%s", err.Error())
 			return
 		}
+		reverted = true
 	case card.CreatedNew && card.Path != "":
 		if _, err := a.safeTrashInSpace(sp, card.Path); err != nil {
 			a.notify("无法撤销新建：%s", err.Error())
 			return
 		}
-	default:
+		reverted = true
+	}
+	if !reverted {
 		return
 	}
 	card.Undone = true
@@ -292,16 +402,20 @@ func (a *App) undoQAActionCard(card *qaActionCard) {
 // ---------------------------------------------------------------------------
 
 type qaBeforeSnap struct {
-	spaceID       string
-	path          string
-	content       string
-	hasBefore     bool
-	createdNew    bool
-	existedBefore bool
+	spaceID        string
+	path           string
+	content        string
+	hasBefore      bool
+	createdNew     bool
+	existedBefore  bool
+	embedPath      string
+	embedBefore    string
+	hasEmbedBefore bool
 }
 
 type qaActionBridge struct {
 	app          *App
+	session      *qaSession
 	spaceID      string
 	fs           *spacefs.FS
 	turn         *qaTurn
@@ -315,9 +429,10 @@ type qaActionBridge struct {
 	mutatedPaths map[string]bool
 }
 
-func (a *App) newQAActionBridge(spaceID string, fs *spacefs.FS, turn *qaTurn, deliver func(func()), async bool) *qaActionBridge {
+func (a *App) newQAActionBridge(session *qaSession, spaceID string, fs *spacefs.FS, turn *qaTurn, deliver func(func()), async bool) *qaActionBridge {
 	return &qaActionBridge{
 		app:          a,
+		session:      session,
 		spaceID:      spaceID,
 		fs:           fs,
 		turn:         turn,
@@ -387,8 +502,15 @@ func (b *qaActionBridge) Execute(ctx context.Context, action string, params json
 					snap.hasBefore = false
 				}
 			}
+			if ep := extractResultString(res, "embeddedIn"); ep != "" && snap.embedPath == "" {
+				snap.embedPath = ep
+			}
 			b.recordSnap(action, snap)
-			b.app.refreshQASpaceAfterMutation(b.spaceID, b.fs, b.snapshotMutatedPaths(snap.path))
+			mutated := b.snapshotMutatedPaths(snap.path)
+			if snap.embedPath != "" {
+				mutated[snap.embedPath] = true
+			}
+			b.app.refreshQASpaceAfterMutation(b.spaceID, b.fs, mutated)
 		}
 		return res, nil
 	})
@@ -454,12 +576,44 @@ func (b *qaActionBridge) snapshotMutatedPaths(extra string) map[string]bool {
 	return out
 }
 
+func (b *qaActionBridge) isAutoAllowed(ctx context.Context) (bool, error) {
+	v, err := b.runOnMain(ctx, func() (any, error) {
+		if b.app.qaWritePolicy() == prefs.AIWriteAuto {
+			return true, nil
+		}
+		if b.session != nil {
+			return b.app.qaSessionAllowsWritesFor(b.session), nil
+		}
+		return b.app.qaSessionAllowsWrites(b.spaceID), nil
+	})
+	if err != nil {
+		return false, err
+	}
+	ok, _ := v.(bool)
+	return ok, nil
+}
+
 func (b *qaActionBridge) approve(ctx context.Context, req agent.ApprovalRequest) (bool, error) {
+	if !req.Destructive {
+		if ok, err := b.isAutoAllowed(ctx); err != nil || ok {
+			return ok, err
+		}
+	}
+
 	select {
 	case b.approveSem <- struct{}{}:
 		defer func() { <-b.approveSem }()
 	case <-ctx.Done():
 		return false, ctx.Err()
+	}
+
+	// Re-check inside the approval critical section: a sibling parallel tool
+	// call may have just been granted session-wide trust (or auto policy) while
+	// this call was waiting on approveSem.
+	if !req.Destructive {
+		if ok, err := b.isAutoAllowed(ctx); err != nil || ok {
+			return ok, err
+		}
 	}
 
 	id := strings.TrimSpace(req.ID)
@@ -473,6 +627,7 @@ func (b *qaActionBridge) approve(ctx context.Context, req agent.ApprovalRequest)
 		Title:       req.Title,
 		Detail:      req.Detail,
 		Path:        req.Path,
+		Target:      req.Target,
 		Destructive: req.Destructive,
 		ch:          make(chan bool, 1),
 	}
@@ -480,6 +635,21 @@ func (b *qaActionBridge) approve(ctx context.Context, req agent.ApprovalRequest)
 		b.turn.pendingApproval = pa
 		b.turn.actionVer++
 	})
+	if !b.async {
+		select {
+		case ok := <-pa.ch:
+			return ok, nil
+		default:
+			b.deliver(func() {
+				if b.turn.pendingApproval == pa && !pa.resolved {
+					pa.resolved = true
+					pa.allowed = false
+					b.turn.actionVer++
+				}
+			})
+			return false, nil
+		}
+	}
 	select {
 	case ok := <-pa.ch:
 		return ok, nil
@@ -522,21 +692,25 @@ func (b *qaActionBridge) observe(notice agent.ActionNotice, rawResult any) {
 	if title == "" {
 		title = notice.Action
 	}
-	undoable := snap.hasBefore || (snap.createdNew && resPath != "")
+	canRevertPrimary := snap.hasBefore || (snap.createdNew && resPath != "")
+	undoable := notice.Undoable && (canRevertPrimary || snap.hasEmbedBefore)
 	card := &qaActionCard{
-		ID:            fmt.Sprintf("act-%d", b.seq.Add(1)),
-		Tool:          notice.Tool,
-		Action:        notice.Action,
-		Op:            notice.Op,
-		Title:         title,
-		Path:          resPath,
-		OutPath:       outPath,
-		Detail:        notice.Detail,
-		SpaceID:       spID,
-		Undoable:      undoable,
-		CreatedNew:    snap.createdNew,
-		BeforeContent: snap.content,
-		HasBefore:     snap.hasBefore,
+		ID:                 fmt.Sprintf("act-%d", b.seq.Add(1)),
+		Tool:               notice.Tool,
+		Action:             notice.Action,
+		Op:                 notice.Op,
+		Title:              title,
+		Path:               resPath,
+		OutPath:            outPath,
+		Detail:             notice.Detail,
+		SpaceID:            spID,
+		Undoable:           undoable,
+		CreatedNew:         snap.createdNew,
+		BeforeContent:      snap.content,
+		HasBefore:          snap.hasBefore,
+		EmbedPath:          snap.embedPath,
+		EmbedBeforeContent: snap.embedBefore,
+		HasEmbedBefore:     snap.hasEmbedBefore,
 	}
 	b.deliver(func() {
 		b.turn.actions = append(b.turn.actions, card)
@@ -780,8 +954,9 @@ func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qa
 
 	case "whiteboard.write":
 		var p struct {
-			Space string `json:"space"`
-			Path  string `json:"path"`
+			Space      string `json:"space"`
+			Path       string `json:"path"`
+			EmbedInDoc string `json:"embedInDoc"`
 		}
 		if err := decodeParams(params, &p); err != nil {
 			return snap
@@ -792,23 +967,57 @@ func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qa
 		}
 		snap.spaceID = sp.ID
 		rawPath := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(p.Path), `\`, "/"), "/")
-		if rawPath == "" || !a.exists(sp, path.Clean(rawPath)) {
+		if rawPath == "" {
 			snap.createdNew = true
+		} else {
+			if !vault.IsWhiteboard(rawPath) {
+				rawPath = strings.TrimSuffix(rawPath, ".svg") + vault.ExtWhiteboard
+			}
+			clean := path.Clean(rawPath)
+			snap.path = clean
+			if !a.exists(sp, clean) && a.residentDocument(sp.ID, clean) == nil {
+				snap.createdNew = true
+			} else {
+				snap.existedBefore = true
+			}
+		}
+		if strings.TrimSpace(p.EmbedInDoc) != "" {
+			if embedRel, nErr := normalizeDocRel(sp, p.EmbedInDoc); nErr == nil && docKind(embedRel) == "markdown" {
+				if cur, _, rErr := a.readMarkdownForControl(sp, embedRel); rErr == nil {
+					snap.embedPath = embedRel
+					snap.embedBefore = cur
+					snap.hasEmbedBefore = true
+					recordHistory(sp, embedRel, cur)
+				}
+			}
 		}
 
 	case "database.schema":
 		var p struct {
-			Space string `json:"space"`
-			Op    string `json:"op"`
+			Space      string `json:"space"`
+			Op         string `json:"op"`
+			EmbedInDoc string `json:"embedInDoc"`
 		}
 		if err := decodeParams(params, &p); err != nil {
 			return snap
 		}
-		if sp, err := a.resolveTargetSpace(p.Space); err == nil {
+		sp, err := a.resolveTargetSpace(p.Space)
+		if err == nil {
 			snap.spaceID = sp.ID
 		}
-		if strings.EqualFold(strings.TrimSpace(p.Op), "create") {
+		op := strings.ToLower(strings.TrimSpace(p.Op))
+		if op == "create" {
 			snap.createdNew = true
+		}
+		if op == "embed_view" && sp != nil && strings.TrimSpace(p.EmbedInDoc) != "" {
+			if embedRel, nErr := normalizeDocRel(sp, p.EmbedInDoc); nErr == nil && docKind(embedRel) == "markdown" {
+				if cur, _, rErr := a.readMarkdownForControl(sp, embedRel); rErr == nil {
+					snap.embedPath = embedRel
+					snap.embedBefore = cur
+					snap.hasEmbedBefore = true
+					recordHistory(sp, embedRel, cur)
+				}
+			}
 		}
 	}
 
@@ -893,8 +1102,83 @@ func extractResultBool(res any, key string) (bool, bool) {
 }
 
 // ---------------------------------------------------------------------------
-// Conversation history persistence (per-space JSON via agent.SessionStore)
+// Multi-session conversation history persistence & sidebar management
 // ---------------------------------------------------------------------------
+
+// qaPersistQueue executes background disk persistence tasks in strict FIFO
+// order with a single on-demand worker goroutine, eliminating races between
+// adjacent Save / SetActive / Delete / TogglePin calls and allowing synchronous
+// reads to flush pending writes cleanly.
+type qaPersistQueue struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	pending []func()
+	running bool
+}
+
+func newQAPersistQueue() *qaPersistQueue {
+	q := &qaPersistQueue{}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+func (q *qaPersistQueue) enqueue(fn func()) {
+	q.mu.Lock()
+	q.pending = append(q.pending, fn)
+	if !q.running {
+		q.running = true
+		go q.drain()
+	}
+	q.mu.Unlock()
+}
+
+func (q *qaPersistQueue) drain() {
+	for {
+		q.mu.Lock()
+		if len(q.pending) == 0 {
+			q.running = false
+			q.cond.Broadcast()
+			q.mu.Unlock()
+			return
+		}
+		fn := q.pending[0]
+		q.pending[0] = nil
+		q.pending = q.pending[1:]
+		q.mu.Unlock()
+		fn()
+	}
+}
+
+func (q *qaPersistQueue) flush() {
+	q.mu.Lock()
+	for q.running || len(q.pending) > 0 {
+		q.cond.Wait()
+	}
+	q.mu.Unlock()
+}
+
+func (a *App) qaPersistQ() *qaPersistQueue {
+	if a.qa.persistQueue == nil {
+		a.qa.persistQueue = newQAPersistQueue()
+	}
+	return a.qa.persistQueue
+}
+
+func (a *App) runQAPersist(fn func()) {
+	q := a.qaPersistQ()
+	if a.qa.sync || a.win == nil {
+		q.flush()
+		fn()
+		return
+	}
+	q.enqueue(fn)
+}
+
+func (a *App) flushQAPersist() {
+	if a.qa.persistQueue != nil {
+		a.qa.persistQueue.flush()
+	}
+}
 
 func (a *App) qaHistoryStore() (agent.SessionStore, bool) {
 	if a.qa.disablePersist || strings.TrimSpace(a.cfg.ConfigDir) == "" {
@@ -903,19 +1187,27 @@ func (a *App) qaHistoryStore() (agent.SessionStore, bool) {
 	return agent.SessionStore{Dir: filepath.Join(a.cfg.ConfigDir, "qa-history")}, true
 }
 
-func (a *App) loadQASession(spaceID string, s *qaSession) {
-	if s == nil || strings.TrimSpace(spaceID) == "" {
-		return
+func (a *App) qaNow() time.Time {
+	if !a.now.IsZero() {
+		return a.now
 	}
-	store, ok := a.qaHistoryStore()
-	if !ok {
-		return
-	}
-	stored, err := store.Load(spaceID)
-	if err != nil || stored == nil {
+	return time.Now()
+}
+
+func hydrateQASession(s *qaSession, stored *agent.StoredSession, now time.Time) {
+	if s == nil || stored == nil {
 		return
 	}
 	s.id = stored.SessionID
+	s.title = stored.Title
+	if strings.TrimSpace(s.title) == "" {
+		s.title = agent.DeriveSessionTitle(stored)
+	}
+	s.createdAt = stored.CreatedAt
+	s.updatedAt = stored.UpdatedAt
+	if s.createdAt.IsZero() {
+		s.createdAt = s.updatedAt
+	}
 	s.history = append([]agent.Message(nil), stored.History...)
 	s.turns = make([]*qaTurn, 0, len(stored.Turns))
 	for _, st := range stored.Turns {
@@ -927,6 +1219,12 @@ func (a *App) loadQASession(spaceID string, s *qaSession) {
 		}
 		if st.Error != "" {
 			turn.err = errors.New(st.Error)
+		}
+		for _, n := range st.Narratives {
+			turn.narratives = append(turn.narratives, qaNarrative{
+				text:      n.Text,
+				stepIndex: n.StepIndex,
+			})
 		}
 		for _, step := range st.Steps {
 			turn.steps = append(turn.steps, &qaStep{
@@ -956,25 +1254,48 @@ func (a *App) loadQASession(spaceID string, s *qaSession) {
 				HasBefore:  ac.HasBefore,
 			})
 		}
-		turn.stream.sync(turn.answer, a.now)
+		turn.stream.sync(turn.answer, now)
 		s.turns = append(s.turns, turn)
 	}
+}
+
+func (a *App) loadQASession(spaceID string, s *qaSession) {
+	if s == nil || strings.TrimSpace(spaceID) == "" {
+		return
+	}
+	store, ok := a.qaHistoryStore()
+	if !ok {
+		return
+	}
+	a.flushQAPersist()
+	stored, err := store.LoadActive(spaceID)
+	if err != nil || stored == nil {
+		return
+	}
+	hydrateQASession(s, stored, a.now)
 }
 
 func (a *App) snapshotQASession(spaceID string, s *qaSession) *agent.StoredSession {
 	if s == nil || strings.TrimSpace(spaceID) == "" {
 		return nil
 	}
-	now := a.now
-	if now.IsZero() {
-		now = time.Now()
+	now := a.qaNow()
+	created := s.createdAt
+	if created.IsZero() {
+		created = now
+	}
+	updated := s.updatedAt
+	if updated.IsZero() {
+		updated = now
 	}
 	snap := &agent.StoredSession{
 		Version:   agent.SessionStoreVersion,
 		SessionID: s.id,
 		SpaceID:   spaceID,
+		Title:     s.title,
 		Mode:      a.qaMode(),
-		UpdatedAt: now,
+		CreatedAt: created,
+		UpdatedAt: updated,
 		History:   append([]agent.Message(nil), s.history...),
 		Turns:     make([]agent.StoredTurn, 0, len(s.turns)),
 	}
@@ -987,6 +1308,15 @@ func (a *App) snapshotQASession(spaceID string, s *qaSession) *agent.StoredSessi
 		}
 		if t.err != nil {
 			st.Error = t.err.Error()
+		}
+		if len(t.narratives) > 0 {
+			st.Narratives = make([]agent.StoredNarrative, 0, len(t.narratives))
+			for _, n := range t.narratives {
+				st.Narratives = append(st.Narratives, agent.StoredNarrative{
+					Text:      n.text,
+					StepIndex: n.stepIndex,
+				})
+			}
 		}
 		if len(t.steps) > 0 {
 			st.Steps = make([]agent.StoredStep, 0, len(t.steps))
@@ -1021,54 +1351,481 @@ func (a *App) snapshotQASession(spaceID string, s *qaSession) *agent.StoredSessi
 		}
 		snap.Turns = append(snap.Turns, st)
 	}
+	if strings.TrimSpace(snap.Title) == "" {
+		snap.Title = agent.DeriveSessionTitle(snap)
+	}
 	return snap
 }
 
 func (a *App) saveQASession(spaceID string, s *qaSession) {
-	store, ok := a.qaHistoryStore()
-	if !ok {
+	isActive := a.qa.sessions != nil && a.qa.sessions[spaceID] == s
+	a.saveQASessionWithActive(spaceID, s, isActive)
+}
+
+func (a *App) saveQASessionWithActive(spaceID string, s *qaSession, setActive bool) {
+	if s == nil || strings.TrimSpace(spaceID) == "" || len(s.turns) == 0 {
+		return
+	}
+	if s.id == "" {
+		s.id = agent.NewSessionID()
+	}
+	if a.qa.deletedSessions != nil && a.qa.deletedSessions[s.id] {
 		return
 	}
 	snap := a.snapshotQASession(spaceID, s)
 	if snap == nil {
 		return
 	}
-	if a.qa.persistMu == nil {
-		a.qa.persistMu = &sync.Mutex{}
+	if strings.TrimSpace(s.title) == "" {
+		s.title = snap.Title
 	}
-	mu := a.qa.persistMu
-	write := func() {
-		mu.Lock()
-		defer mu.Unlock()
-		_ = store.Save(snap)
+	if s.createdAt.IsZero() {
+		s.createdAt = snap.CreatedAt
 	}
-	if a.qa.sync || a.win == nil {
-		write()
+	s.updatedAt = snap.UpdatedAt
+
+	a.upsertQASessionSummaryCache(spaceID, snap)
+
+	store, ok := a.qaHistoryStore()
+	if !ok {
 		return
 	}
-	go write()
+	a.runQAPersist(func() {
+		_ = store.SaveSession(snap, setActive)
+	})
+}
+
+func (a *App) upsertQASessionSummaryCache(spaceID string, snap *agent.StoredSession) {
+	if snap == nil || !a.qa.listsLoaded[spaceID] {
+		return
+	}
+	list := a.qa.sessionLists[spaceID]
+	pinned := false
+	created := snap.CreatedAt
+	idx := -1
+	for i, item := range list {
+		if item.SessionID == snap.SessionID {
+			pinned = item.Pinned
+			if !item.CreatedAt.IsZero() && (created.IsZero() || item.CreatedAt.Before(created)) {
+				created = item.CreatedAt
+			}
+			idx = i
+			break
+		}
+	}
+	preview := ""
+	for i := len(snap.Turns) - 1; i >= 0; i-- {
+		if p := agent.CleanSummaryText(snap.Turns[i].Answer, 80); p != "" {
+			preview = p
+			break
+		}
+		if p := agent.CleanSummaryText(snap.Turns[i].Question, 80); p != "" {
+			preview = p
+			break
+		}
+	}
+	sum := agent.SessionSummary{
+		SessionID: snap.SessionID,
+		SpaceID:   spaceID,
+		Title:     agent.DeriveSessionTitle(snap),
+		Mode:      snap.Mode,
+		TurnCount: len(snap.Turns),
+		Preview:   preview,
+		Pinned:    pinned,
+		CreatedAt: created,
+		UpdatedAt: snap.UpdatedAt,
+	}
+	if idx >= 0 {
+		list[idx] = sum
+	} else {
+		list = append(list, sum)
+	}
+	sortQASessionSummaries(list)
+	if len(list) > agent.MaxStoredSessions {
+		list = capCachedSessionSummaries(list)
+	}
+	a.qa.sessionLists[spaceID] = list
+}
+
+func sortQASessionSummaries(list []agent.SessionSummary) {
+	slices.SortStableFunc(list, func(a, b agent.SessionSummary) int {
+		if a.UpdatedAt.After(b.UpdatedAt) {
+			return -1
+		}
+		if a.UpdatedAt.Before(b.UpdatedAt) {
+			return 1
+		}
+		if a.CreatedAt.After(b.CreatedAt) {
+			return -1
+		}
+		if a.CreatedAt.Before(b.CreatedAt) {
+			return 1
+		}
+		return strings.Compare(a.SessionID, b.SessionID)
+	})
+}
+
+func capCachedSessionSummaries(list []agent.SessionSummary) []agent.SessionSummary {
+	var pinned, unpinned []agent.SessionSummary
+	for _, s := range list {
+		if s.Pinned {
+			pinned = append(pinned, s)
+		} else {
+			unpinned = append(unpinned, s)
+		}
+	}
+	keep := make([]agent.SessionSummary, 0, agent.MaxStoredSessions)
+	if len(pinned) >= agent.MaxStoredSessions {
+		keep = append(keep, pinned[:agent.MaxStoredSessions]...)
+	} else {
+		keep = append(keep, pinned...)
+		rem := agent.MaxStoredSessions - len(keep)
+		if len(unpinned) > rem {
+			unpinned = unpinned[:rem]
+		}
+		keep = append(keep, unpinned...)
+	}
+	sortQASessionSummaries(keep)
+	return keep
+}
+
+// qaSessionList lazily loads and caches all historical session summaries for spaceID.
+func (a *App) qaSessionList(spaceID string) []agent.SessionSummary {
+	if strings.TrimSpace(spaceID) == "" {
+		return nil
+	}
+	if a.qa.listsLoaded == nil {
+		a.qa.listsLoaded = map[string]bool{}
+	}
+	if a.qa.sessionLists == nil {
+		a.qa.sessionLists = map[string][]agent.SessionSummary{}
+	}
+	if !a.qa.listsLoaded[spaceID] {
+		a.qa.listsLoaded[spaceID] = true
+		if store, ok := a.qaHistoryStore(); ok {
+			a.flushQAPersist()
+			if list, err := store.List(spaceID); err == nil {
+				a.qa.sessionLists[spaceID] = list
+			}
+		}
+	}
+	return a.qa.sessionLists[spaceID]
+}
+
+// openQAHistory opens the historical conversations drawer and ensures spaceID's
+// session list is loaded.
+func (a *App) openQAHistory(spaceID string) {
+	a.qa.historyOpen = true
+	if strings.TrimSpace(spaceID) != "" {
+		a.qaSessionList(spaceID)
+	}
+}
+
+// closeQAHistory closes the historical conversations drawer and resets transient
+// search and delete-confirmation state.
+func (a *App) closeQAHistory() {
+	a.qa.historyOpen = false
+	a.qa.historySearchOpen = false
+	a.qa.historyQuery = ""
+	a.qa.historyDeleteSpace = ""
+	a.qa.historyDeleteID = ""
+	a.qa.historyDeleteTitle = ""
+}
+
+// toggleQAHistory toggles the historical conversations drawer for spaceID.
+func (a *App) toggleQAHistory(spaceID string) {
+	if a.qa.historyOpen {
+		a.closeQAHistory()
+		return
+	}
+	a.openQAHistory(spaceID)
+}
+
+// detachQASession safely stops any running stream on s, denies any pending
+// approval so background goroutines exit promptly, clears session-wide write
+// trust, and drops any open citation preview.
+func (a *App) detachQASession(s *qaSession) {
+	if s == nil {
+		return
+	}
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	if len(s.turns) > 0 {
+		t := s.turns[len(s.turns)-1]
+		t.revealing = false
+		if t.running {
+			t.stopped = true
+		}
+		if t.pendingApproval != nil && !t.pendingApproval.resolved {
+			a.resolveQAApproval(t, false)
+		}
+		t.stream.sync(t.answer, a.now)
+	}
+	a.setQASessionAllowsWrites(s, false)
+	clearQATOCState(s)
+	s.preview = qaPreviewState{}
+}
+
+// newQASession archives the active non-empty conversation in spaceID to history,
+// switches spaceID to a fresh blank session, clears ActiveSessionID on disk, and
+// closes the history drawer.
+func (a *App) newQASession(spaceID string) {
+	if strings.TrimSpace(spaceID) == "" {
+		return
+	}
+	if a.qa.sessions == nil {
+		a.qa.sessions = map[string]*qaSession{}
+	}
+	cur := a.qa.sessions[spaceID]
+	if cur != nil {
+		a.detachQASession(cur)
+		shouldArchive := len(cur.turns) > 0 && (cur.id != "" || len(cur.history) > 0)
+		if shouldArchive && !(cur.id != "" && a.qa.deletedSessions != nil && a.qa.deletedSessions[cur.id]) {
+			a.saveQASessionWithActive(spaceID, cur, false)
+		}
+	}
+	a.qa.sessions[spaceID] = &qaSession{
+		spaceID: spaceID,
+		list:    ui.ListState{FollowEnd: true, FollowAnimation: &ui.Smooth},
+	}
+	if store, ok := a.qaHistoryStore(); ok {
+		a.runQAPersist(func() {
+			_ = store.SetActive(spaceID, "")
+		})
+	}
+	a.closeQAHistory()
+	a.qa.focusInput = true
+}
+
+// switchQASession safely detaches and archives the current session of spaceID,
+// loads sessionID from disk, updates ActiveSessionID, and closes the history drawer.
+func (a *App) switchQASession(spaceID, sessionID string) bool {
+	if strings.TrimSpace(spaceID) == "" || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	if a.qa.sessions == nil {
+		a.qa.sessions = map[string]*qaSession{}
+	}
+	if cur := a.qa.sessions[spaceID]; cur != nil && cur.id == sessionID {
+		a.closeQAHistory()
+		a.qa.focusInput = true
+		return true
+	}
+	store, ok := a.qaHistoryStore()
+	if !ok {
+		return false
+	}
+	a.flushQAPersist()
+	stored, err := store.LoadSession(spaceID, sessionID)
+	if err != nil || stored == nil {
+		return false
+	}
+	if cur := a.qa.sessions[spaceID]; cur != nil {
+		a.detachQASession(cur)
+		shouldArchive := len(cur.turns) > 0 && (cur.id != "" || len(cur.history) > 0)
+		if shouldArchive && !(cur.id != "" && a.qa.deletedSessions != nil && a.qa.deletedSessions[cur.id]) {
+			a.saveQASessionWithActive(spaceID, cur, false)
+		}
+	}
+	next := &qaSession{
+		spaceID: spaceID,
+		list:    ui.ListState{FollowEnd: true, FollowAnimation: &ui.Smooth},
+	}
+	hydrateQASession(next, stored, a.now)
+	a.qa.sessions[spaceID] = next
+	a.runQAPersist(func() {
+		_ = store.SetActive(spaceID, sessionID)
+	})
+	a.closeQAHistory()
+	a.qa.focusInput = true
+	return true
+}
+
+// togglePinQASession pins or unpins sessionID in spaceID without switching the
+// active conversation, updating both the in-memory list cache and disk index.
+func (a *App) togglePinQASession(spaceID, sessionID string) bool {
+	if strings.TrimSpace(spaceID) == "" || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	list := a.qaSessionList(spaceID)
+	found := false
+	pinned := false
+	for i := range list {
+		if list[i].SessionID == sessionID {
+			list[i].Pinned = !list[i].Pinned
+			pinned = list[i].Pinned
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	a.qa.sessionLists[spaceID] = list
+	if store, ok := a.qaHistoryStore(); ok {
+		a.runQAPersist(func() {
+			_, _ = store.TogglePin(spaceID, sessionID)
+		})
+	}
+	return pinned
+}
+
+// deleteQASession removes sessionID from spaceID's history cache and disk store.
+// If sessionID is currently active, it is detached (not re-archived) and replaced
+// with a fresh blank session. deletedSessions guards against late finishQA saves.
+func (a *App) deleteQASession(spaceID, sessionID string) {
+	if strings.TrimSpace(spaceID) == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	if a.qa.deletedSessions == nil {
+		a.qa.deletedSessions = map[string]bool{}
+	}
+	a.qa.deletedSessions[sessionID] = true
+
+	if a.qa.historyDeleteSpace == spaceID && a.qa.historyDeleteID == sessionID {
+		a.qa.historyDeleteSpace = ""
+		a.qa.historyDeleteID = ""
+		a.qa.historyDeleteTitle = ""
+	}
+	if a.qa.listsLoaded[spaceID] {
+		list := a.qa.sessionLists[spaceID]
+		kept := make([]agent.SessionSummary, 0, len(list))
+		for _, item := range list {
+			if item.SessionID != sessionID {
+				kept = append(kept, item)
+			}
+		}
+		a.qa.sessionLists[spaceID] = kept
+	}
+	if a.qa.sessions != nil {
+		if cur := a.qa.sessions[spaceID]; cur != nil && cur.id == sessionID {
+			a.detachQASession(cur)
+			a.qa.sessions[spaceID] = &qaSession{
+				spaceID: spaceID,
+				list:    ui.ListState{FollowEnd: true, FollowAnimation: &ui.Smooth},
+			}
+			a.qa.focusInput = true
+		}
+	}
+	if store, ok := a.qaHistoryStore(); ok {
+		a.runQAPersist(func() {
+			_ = store.DeleteSession(spaceID, sessionID)
+		})
+	}
 }
 
 func (a *App) clearQASessionStore(spaceID string) {
 	if strings.TrimSpace(spaceID) == "" {
 		return
 	}
+	if a.qa.sessionLists != nil {
+		delete(a.qa.sessionLists, spaceID)
+	}
+	if a.qa.listsLoaded != nil {
+		delete(a.qa.listsLoaded, spaceID)
+	}
 	store, ok := a.qaHistoryStore()
 	if !ok {
 		return
 	}
-	if a.qa.persistMu == nil {
-		a.qa.persistMu = &sync.Mutex{}
-	}
-	mu := a.qa.persistMu
-	doClear := func() {
-		mu.Lock()
-		defer mu.Unlock()
+	a.runQAPersist(func() {
 		_ = store.Clear(spaceID)
+	})
+}
+
+// qaHistoryBucket is one display group in the historical conversations sidebar.
+type qaHistoryBucket struct {
+	Key      string
+	Label    string
+	Pinned   bool
+	Sessions []agent.SessionSummary
+}
+
+// qaHistoryBuckets filters list by query (matching title and preview via fuzzy
+// search) and groups sessions into Pinned + calendar time buckets ("今天",
+// "昨天", "7 天内", "30 天内", "更早"), omitting empty buckets.
+func qaHistoryBuckets(list []agent.SessionSummary, now time.Time, query string) []qaHistoryBucket {
+	if len(list) == 0 {
+		return nil
 	}
-	if a.qa.sync || a.win == nil {
-		doClear()
-		return
+	if now.IsZero() {
+		now = time.Now()
 	}
-	go doClear()
+	loc := now.Location()
+	if loc == nil {
+		loc = time.Local
+	}
+	localNow := now.In(loc)
+	startToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
+	startYesterday := startToday.AddDate(0, 0, -1)
+	startWeek := startToday.AddDate(0, 0, -7)
+	startMonth := startToday.AddDate(0, 0, -30)
+
+	q := strings.TrimSpace(query)
+	var pinned, todayList, yesterdayList, weekList, monthList, olderList []agent.SessionSummary
+	for _, item := range list {
+		if q != "" {
+			title := item.Title
+			if strings.TrimSpace(title) == "" {
+				title = i18n.T("新对话")
+			}
+			if _, ok := fuzzy.ScoreWithHint(q, title, item.Preview); !ok {
+				continue
+			}
+		}
+		if item.Pinned {
+			pinned = append(pinned, item)
+			continue
+		}
+		ts := item.UpdatedAt
+		if ts.IsZero() {
+			ts = item.CreatedAt
+		}
+		if ts.IsZero() {
+			olderList = append(olderList, item)
+			continue
+		}
+		tLocal := ts.In(loc)
+		switch {
+		case !tLocal.Before(startToday):
+			todayList = append(todayList, item)
+		case !tLocal.Before(startYesterday):
+			yesterdayList = append(yesterdayList, item)
+		case !tLocal.Before(startWeek):
+			weekList = append(weekList, item)
+		case !tLocal.Before(startMonth):
+			monthList = append(monthList, item)
+		default:
+			olderList = append(olderList, item)
+		}
+	}
+
+	sortQASessionSummaries(pinned)
+	sortQASessionSummaries(todayList)
+	sortQASessionSummaries(yesterdayList)
+	sortQASessionSummaries(weekList)
+	sortQASessionSummaries(monthList)
+	sortQASessionSummaries(olderList)
+
+	var out []qaHistoryBucket
+	add := func(key, label string, isPinned bool, items []agent.SessionSummary) {
+		if len(items) == 0 {
+			return
+		}
+		out = append(out, qaHistoryBucket{
+			Key:      key,
+			Label:    i18n.T(label),
+			Pinned:   isPinned,
+			Sessions: items,
+		})
+	}
+	add("pinned", "置顶", true, pinned)
+	add("today", "今天", false, todayList)
+	add("yesterday", "昨天", false, yesterdayList)
+	add("week", "7 天内", false, weekList)
+	add("month", "30 天内", false, monthList)
+	add("older", "更早", false, olderList)
+	return out
 }

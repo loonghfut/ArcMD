@@ -15,7 +15,7 @@ func TestNewModalCreateDocumentDatabaseAndNamed(t *testing.T) {
 	tt.SetSize(1200, 760)
 	tt.Frame()
 
-	// 1. Clicking "+ 新建" opens the Cra-style creation modal listing Document, Database, Whiteboard, Folder.
+	// 1. Clicking the sidebar "新建" row opens the Cra-style creation modal listing Document, Database, Whiteboard, Folder.
 	if err := tt.Click("新建"); err != nil {
 		t.Fatalf("click 新建 failed: %v", err)
 	}

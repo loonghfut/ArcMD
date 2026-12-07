@@ -51,7 +51,11 @@ func (c *Responses) request(req Request) responseRequest {
 	for _, m := range req.Messages {
 		switch m.Role {
 		case ToolRole:
-			out.Input = append(out.Input, map[string]string{"type": "function_call_output", "call_id": m.CallID, "output": m.Text})
+			if parts := responseImageParts(m.Text, m.Images); len(parts) > 0 {
+				out.Input = append(out.Input, map[string]any{"type": "function_call_output", "call_id": m.CallID, "output": parts})
+			} else {
+				out.Input = append(out.Input, map[string]string{"type": "function_call_output", "call_id": m.CallID, "output": m.Text})
+			}
 		case Assistant:
 			if prev := m.responses; prev.matches(c) {
 				for _, item := range prev.items {
@@ -66,13 +70,45 @@ func (c *Responses) request(req Request) responseRequest {
 				out.Input = append(out.Input, map[string]string{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": call.Args})
 			}
 		case User:
-			out.Input = append(out.Input, map[string]string{"role": "user", "content": m.Text})
+			if parts := responseImageParts(m.Text, m.Images); len(parts) > 0 {
+				out.Input = append(out.Input, map[string]any{"role": "user", "content": parts})
+			} else {
+				out.Input = append(out.Input, map[string]string{"role": "user", "content": m.Text})
+			}
 		}
 	}
 	for _, t := range req.Tools {
 		out.Tools = append(out.Tools, responseTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
 	return out
+}
+
+func responseImageParts(text string, images []Image) []map[string]string {
+	var hasImage bool
+	for _, img := range images {
+		if len(img.Data) > 0 {
+			hasImage = true
+			break
+		}
+	}
+	if !hasImage {
+		return nil
+	}
+	parts := make([]map[string]string, 0, 1+len(images))
+	if text != "" {
+		parts = append(parts, map[string]string{"type": "input_text", "text": text})
+	}
+	for _, img := range images {
+		if len(img.Data) == 0 {
+			continue
+		}
+		parts = append(parts, map[string]string{
+			"type":      "input_image",
+			"image_url": img.DataURL(),
+			"detail":    "auto",
+		})
+	}
+	return parts
 }
 
 func (c *Responses) Complete(ctx context.Context, req Request, onDelta func(Delta)) (Response, error) {

@@ -338,169 +338,196 @@ func (a *App) spaceColumn(c *ui.Context, sp *space.Space, live, header, favShown
 				}
 			}
 			pins := pinnedNodes(sp, nodes)
-			tree := ui.Scroll(c.Key("tree")).Grow(1).MinHeight(0).TrackScroll(&a.session(sp.ID).tree)
-			var prev []rowFrame
-			restingPins := len(pins)
-			highlight := 0
-			if live {
-				if !a.modalBlocksSidebarKeys() {
-					if tree.FileDragOver() {
-						a.setFileDropOver(fileDropSidebar, "", sp.Name)
-						tree.DrawOver(func(p *ui.Painter, r ui.Rect) {
-							p.StrokeDashed(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: max(0, r.W-2), H: max(0, r.H-2)}, t.Accent.Alpha(0.65), 10, 1.5)
-						})
-					}
-					if files := tree.DroppedFiles(); len(files) > 0 {
-						a.importDroppedFiles(sp, "", files)
-					}
-				}
-				prev = append([]rowFrame(nil), a.rows...)
-				a.rows = a.rows[:0]
-				over := a.listDrag(c, tree, prev)
-				a.slot, restingPins = a.computeSlot(sp, pins, over)
-				highlight = a.dropSection(a.listDrop)
-				a.contextMenu(c, tree, func(m *ui.Menu) { a.listMenu(m, sp) })
-				if tree.FocusWithin() && a.renaming == "" && !c.FocusTakesText() && !a.modalBlocksSidebarKeys() {
-					if tree.Shortcut(ui.Cmd, ui.KeyBackspace) {
-						if group := a.activePickedGroup(); len(group) > 0 {
-							a.trashGroup(group)
-						}
-					}
-					if tree.Shortcut(ui.Cmd, ui.KeyC) {
-						if group := a.activePickedGroup(); len(group) > 0 {
-							a.copyEntries(sp, group)
-						}
-					}
-					if tree.Shortcut(ui.Cmd, ui.KeyV) {
-						if a.canPasteInto(sp, "") {
-							a.pasteInto(sp, "", "")
-						}
-					}
-				}
-			}
-			var virt *sidebarVirtual
-			if a.countVisibleSidebarRows(sp, pins, nodes, sidebarVirtualThreshold) > sidebarVirtualThreshold {
-				scrollY := a.session(sp.ID).tree.Y
-				viewH := tree.LayoutBounds().H
-				if viewH <= 0 {
-					_, viewH = c.Size()
-				}
-				if viewH <= 0 {
-					viewH = 900
-				}
-				virt = &sidebarVirtual{
-					winTop:    scrollY - sidebarVirtualOverscan,
-					winBottom: scrollY + viewH + sidebarVirtualOverscan,
-				}
-			}
-			rh := a.sidebarRowHeight()
-			tree.Children(func() {
-				if err != nil {
-					card := ui.Column(c.Key("tree-offline")).Margin(4, 2).Padding(10, 10).Gap(6).Radius(10).
-						Background(t.Danger.Alpha(0.1)).Border(1, t.Danger.Alpha(0.28))
-					card.Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, iconAlert).FontSize(13).TextColor(t.Danger).Shrink(0)
-							ui.Text(c, i18n.T("无法访问空间文件夹")).FontSize(12).FontWeight(600).TextColor(t.Danger).SingleLine().MinWidth(0)
-						})
-						ui.Text(c, shortPath(sp.Root)).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(sp.Root)
-						ui.Row(c).Gap(6).PaddingTop(2).Children(func() {
-							if a.button(c, "tree-retry", i18n.T("重试"), sbtnSecondary, false).Clicked() {
-								a.refreshSpaceFolder(sp, true)
-							}
-							if a.button(c, "tree-relocate", i18n.T("重新定位…"), sbtnPrimary, false).Clicked() {
-								a.relocateSpaceFolder(sp)
-							}
-						})
-					})
-					if virt != nil {
-						virt.curY += 108
-					}
-				}
-				// Cra's sections: 3 DIPs on top, the pinned rows (with the
-				// placeholder taking a drag while there are none), the line,
-				// then the rest. The section a drop pins or unpins into lights up.
-				ui.Box(c).Height(3)
-				if virt != nil {
-					virt.curY += 3
-				}
-				// The sections, the line and the rows all move as Cra's list
-				// moves its views: rows coming fade in, rows going fade out
-				// where they were, the rest slide, over 0.22 s.
-				pinned := ui.Column(c.Key("pinned")).Gap(rowGap).Radius(10).Transition(sectionMove)
-				if highlight == sectionPinned && restingPins > 0 {
-					pinned.Background(hoverFill(t))
-				}
+			sess := a.session(sp.ID)
+			rowCount := a.countVisibleSidebarRows(sp, pins, nodes, sidebarVirtualThreshold)
+			sticky := err == nil && (rowCount > sidebarVirtualThreshold || sess.tree.MaxY > 2 || (sess.stickyNewDoc && (sess.tree.MaxY > 0.5 || a.listDragging)))
+			sess.stickyNewDoc = sticky
+			ui.Column(c.Key("tree-wrap")).Grow(1).MinHeight(0).Children(func() {
+				tree := ui.Scroll(c.Key("tree")).Grow(1).MinHeight(0).TrackScroll(&sess.tree)
+				var prev []rowFrame
+				restingPins := len(pins)
+				highlight := 0
 				if live {
-					a.tourMark("pinned", pinned)
-				}
-				pinned.Children(func() {
-					virt.beginSection("pinned")
-					slotHere := live && a.slot.active && a.slot.parent == pinRoot
-					for i, n := range pins {
-						// Folded, the section keeps only the pin holding the
-						// open document in sight.
-						if sp.PinsCollapsed && !a.holdsOpen(sp, n.Path) {
-							continue
+					if !a.modalBlocksSidebarKeys() {
+						if tree.FileDragOver() {
+							a.setFileDropOver(fileDropSidebar, "", sp.Name)
+							tree.DrawOver(func(p *ui.Painter, r ui.Rect) {
+								p.StrokeDashed(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: max(0, r.W-2), H: max(0, r.H-2)}, t.Accent.Alpha(0.65), 10, 1.5)
+							})
 						}
-						if slotHere && !a.slot.emitted && a.slot.index <= i {
+						if files := tree.DroppedFiles(); len(files) > 0 {
+							a.importDroppedFiles(sp, "", files)
+						}
+					}
+					prev = append([]rowFrame(nil), a.rows...)
+					a.rows = a.rows[:0]
+					over := a.listDrag(c, tree, prev)
+					a.slot, restingPins = a.computeSlot(sp, pins, over)
+					highlight = a.dropSection(a.listDrop)
+					a.contextMenu(c, tree, func(m *ui.Menu) { a.listMenu(m, sp) })
+					if tree.FocusWithin() && a.renaming == "" && !c.FocusTakesText() && !a.modalBlocksSidebarKeys() {
+						if tree.Shortcut(ui.Cmd, ui.KeyBackspace) {
+							if group := a.activePickedGroup(); len(group) > 0 {
+								a.trashGroup(group)
+							}
+						}
+						if tree.Shortcut(ui.Cmd, ui.KeyC) {
+							if group := a.activePickedGroup(); len(group) > 0 {
+								a.copyEntries(sp, group)
+							}
+						}
+						if tree.Shortcut(ui.Cmd, ui.KeyV) {
+							if a.canPasteInto(sp, "") {
+								a.pasteInto(sp, "", "")
+							}
+						}
+					}
+				}
+				var virt *sidebarVirtual
+				if rowCount > sidebarVirtualThreshold {
+					scrollY := sess.tree.Y
+					viewH := tree.LayoutBounds().H
+					if viewH <= 0 {
+						_, viewH = c.Size()
+					}
+					if viewH <= 0 {
+						viewH = 900
+					}
+					virt = &sidebarVirtual{
+						winTop:    scrollY - sidebarVirtualOverscan,
+						winBottom: scrollY + viewH + sidebarVirtualOverscan,
+					}
+				}
+				if live && err == nil {
+					tree.Draw(func(p *ui.Painter, _ ui.Rect) {
+						postSticky := virt != nil || sess.tree.MaxY > 2 || (sess.stickyNewDoc && (sess.tree.MaxY > 0.5 || a.listDragging))
+						if postSticky != sess.stickyNewDoc {
+							p.After(time.Millisecond)
+						}
+					})
+				}
+				rh := a.sidebarRowHeight()
+				tree.Children(func() {
+					if err != nil {
+						card := ui.Column(c.Key("tree-offline")).Margin(4, 2).Padding(10, 10).Gap(6).Radius(10).
+							Background(t.Danger.Alpha(0.1)).Border(1, t.Danger.Alpha(0.28))
+						card.Children(func() {
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Icon(c, iconAlert).FontSize(13).TextColor(t.Danger).Shrink(0)
+								ui.Text(c, i18n.T("无法访问空间文件夹")).FontSize(12).FontWeight(600).TextColor(t.Danger).SingleLine().MinWidth(0)
+							})
+							ui.Text(c, shortPath(sp.Root)).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(sp.Root)
+							ui.Row(c).Gap(6).PaddingTop(2).Children(func() {
+								if a.button(c, "tree-retry", i18n.T("重试"), sbtnSecondary, false).Clicked() {
+									a.refreshSpaceFolder(sp, true)
+								}
+								if a.button(c, "tree-relocate", i18n.T("重新定位…"), sbtnPrimary, false).Clicked() {
+									a.relocateSpaceFolder(sp)
+								}
+							})
+						})
+						if virt != nil {
+							virt.curY += 108
+						}
+					}
+					// Cra's sections: 3 DIPs on top, the pinned rows (with the
+					// placeholder taking a drag while there are none), the line,
+					// then the rest. The section a drop pins or unpins into lights up.
+					ui.Box(c).Height(3)
+					if virt != nil {
+						virt.curY += 3
+					}
+					// The sections, the line and the rows all move as Cra's list
+					// moves its views: rows coming fade in, rows going fade out
+					// where they were, the rest slide, over 0.22 s.
+					pinned := ui.Column(c.Key("pinned")).Gap(rowGap).Radius(10).Transition(sectionMove)
+					if highlight == sectionPinned && restingPins > 0 {
+						pinned.Background(hoverFill(t))
+					}
+					if live {
+						a.tourMark("pinned", pinned)
+					}
+					pinned.Children(func() {
+						virt.beginSection("pinned")
+						slotHere := live && a.slot.active && a.slot.parent == pinRoot
+						for i, n := range pins {
+							// Folded, the section keeps only the pin holding the
+							// open document in sight.
+							if sp.PinsCollapsed && !a.holdsOpen(sp, n.Path) {
+								continue
+							}
+							if slotHere && !a.slot.emitted && a.slot.index <= i {
+								virt.step(c, rh, true)
+								a.dragSlot(c, 0, pinRoot, a.slot.index, a.slot.self)
+								a.slot.emitted = true
+							}
+							if a.isDraggedSidebarSource(sp, n.Path, live) {
+								virt.noteZeroHeightEmit(c)
+								a.nodeRowWith(c, sp, n, 0, pinRoot, i, live, prev, virt != nil)
+							} else if virt.step(c, rh, a.mustKeepSidebarRow(sp, n, live)) {
+								a.nodeRowWith(c, sp, n, 0, pinRoot, i, live, prev, virt != nil)
+							}
+							if n.Dir {
+								a.folderContent(c, sp, n, 1, live, prev, virt)
+							} else if vault.IsDatabase(n.Path) {
+								a.databaseViewTree(c, sp, n, 1, live)
+								if mdir := a.managedFolderFor(sp, n); mdir != nil && !sp.IsPinned(mdir.Path) {
+									a.databaseManagedFolderContent(c, sp, mdir, 1, live, prev, virt)
+								}
+							}
+						}
+						if slotHere && !a.slot.emitted {
 							virt.step(c, rh, true)
 							a.dragSlot(c, 0, pinRoot, a.slot.index, a.slot.self)
 							a.slot.emitted = true
 						}
-						if a.isDraggedSidebarSource(sp, n.Path, live) {
-							virt.noteZeroHeightEmit(c)
-							a.nodeRowWith(c, sp, n, 0, pinRoot, i, live, prev, virt != nil)
-						} else if virt.step(c, rh, a.mustKeepSidebarRow(sp, n, live)) {
-							a.nodeRowWith(c, sp, n, 0, pinRoot, i, live, prev, virt != nil)
+						if live && a.listDragging && restingPins == 0 && !(a.slot.active && a.slot.parent == pinRoot) {
+							virt.step(c, rh, true)
+							a.pinPlaceholder(c, highlight == sectionPinned)
 						}
-						if n.Dir {
-							a.folderContent(c, sp, n, 1, live, prev, virt)
-						} else if vault.IsDatabase(n.Path) {
-							a.databaseViewTree(c, sp, n, 1, live)
-							if mdir := a.managedFolderFor(sp, n); mdir != nil && !sp.IsPinned(mdir.Path) {
-								a.databaseManagedFolderContent(c, sp, mdir, 1, live, prev, virt)
+						virt.flush(c)
+					})
+					today := a.showsAny(sp, nodes) || live && a.slot.active && a.slot.parent != pinRoot
+					a.divider(c, live, today)
+					if virt != nil && today {
+						virt.curY += 18
+					}
+					rest := ui.Column(c.Key("today")).Gap(rowGap).Radius(10).Transition(sectionMove)
+					if highlight == sectionToday {
+						rest.Background(hoverFill(t))
+					}
+					rest.Children(func() {
+						virt.beginSection("today")
+						if live {
+							a.splitSidebarRow(c, sp)
+							if virt != nil {
+								if s := sess.split; s != nil && len(s.panes) >= 2 {
+									virt.curY += rh + 6
+									virt.inColumn = true
+								}
 							}
 						}
+						a.nodes(c, sp, nodes, 0, "", live, prev, virt)
+						virt.flush(c)
+					})
+					if err == nil && !sticky {
+						ui.Box(c.Key("new-doc-inline")).PaddingTop(6).Children(func() {
+							a.newDocRow(c, sp, live)
+						})
 					}
-					if slotHere && !a.slot.emitted {
-						virt.step(c, rh, true)
-						a.dragSlot(c, 0, pinRoot, a.slot.index, a.slot.self)
-						a.slot.emitted = true
-					}
-					if live && a.listDragging && restingPins == 0 && !(a.slot.active && a.slot.parent == pinRoot) {
-						virt.step(c, rh, true)
-						a.pinPlaceholder(c, highlight == sectionPinned)
-					}
-					virt.flush(c)
+					ui.Box(c).Height(6)
 				})
-				today := a.showsAny(sp, nodes) || live && a.slot.active && a.slot.parent != pinRoot
-				a.divider(c, live, today)
-				if virt != nil && today {
-					virt.curY += 18
-				}
-				rest := ui.Column(c.Key("today")).Gap(rowGap).Radius(10).Transition(sectionMove)
-				if highlight == sectionToday {
-					rest.Background(hoverFill(t))
-				}
-				rest.Children(func() {
-					virt.beginSection("today")
-					if live {
-						a.splitSidebarRow(c, sp)
-						if virt != nil {
-							if s := a.session(sp.ID).split; s != nil && len(s.panes) >= 2 {
-								virt.curY += rh + 6
-								virt.inColumn = true
-							}
-						}
+				if err == nil && sticky {
+					footer := ui.Box(c.Key("new-doc-sticky")).PaddingTop(6).Shrink(0)
+					if sess.tree.Y < sess.tree.MaxY-1 {
+						footer.Draw(func(p *ui.Painter, r ui.Rect) {
+							p.Fill(ui.Rect{X: r.X + 4, Y: r.Y, W: max(0, r.W-8), H: 1}, separator(t), 0)
+						})
 					}
-					a.nodes(c, sp, nodes, 0, "", live, prev, virt)
-					virt.flush(c)
-					if err == nil && live {
-						a.newDocRow(c)
-					}
-				})
-				ui.Box(c).Height(40)
+					footer.Children(func() {
+						a.newDocRow(c, sp, live)
+					})
+				}
 			})
 		})
 	}
@@ -576,6 +603,59 @@ func (a *App) divider(c *ui.Context, live, shown bool) {
 			inset := float32(18 - rowInset)
 			p.Fill(ui.Rect{X: r.X + inset, Y: r.Y + (r.H-1)/2, W: r.W - 2*inset, H: 1}, separator(t), 0)
 		})
+	}
+}
+
+// newDocRow is the dashed creation slot below the document list (pinned at
+// the bottom of the scroll region when the list overflows).
+func (a *App) newDocRow(c *ui.Context, sp *space.Space, live bool) {
+	t := c.Theme()
+	label, tip := i18n.T("新建"), i18n.T("新建文档、数据库或白板")
+	ext := sp.IsExternal()
+	if ext {
+		label, tip = i18n.T("打开文件…"), i18n.T("只添加选中的文件，保留原位置")
+	}
+	pulsing := false
+	if live && !a.newDocPulse.IsZero() {
+		const pulseDur = 260 * time.Millisecond
+		if rem := pulseDur - c.Now().Sub(a.newDocPulse); rem > 0 {
+			pulsing = true
+			c.After(rem)
+		} else {
+			a.newDocPulse = time.Time{}
+		}
+	}
+	rh, rad, insetY := a.sidebarRowHeight(), a.sidebarRowRadius(), a.sidebarRowInsetY()
+	row := ui.Row(c.Key("new-doc-row")).Height(rh).PaddingX(10).Gap(6).Radius(rad).Center().Background(ui.Transparent)
+	if live {
+		row.Cursor(ui.CursorPointer).Focusable().Role(ui.RoleButton).Label(label).Tooltip(tip)
+	}
+	if live && (pulsing || a.listDragging) {
+		row.Transition(ui.ElementTransition{Animation: &listAnim, Position: true})
+	}
+	lit := float32(0)
+	if live {
+		lit = row.Animate("lit", b2f(row.Hovered() || pulsing || (!ext && a.newModal.open)), 180*time.Millisecond)
+	}
+	fill, border := dashedSlotColors(t, lit)
+	row.Draw(func(p *ui.Painter, r ui.Rect) {
+		fr := ui.Rect{X: r.X + 0.5, Y: r.Y + insetY + 0.5, W: max(0, r.W-1), H: max(0, r.H-2*insetY-1)}
+		if fill.A > 0 {
+			p.Fill(fr, fill, rad)
+		}
+		p.StrokeDashed(fr, border, rad, 1)
+	})
+	alpha := 0.48 + 0.34*lit
+	row.Children(func() {
+		ui.Icon(c, iconPlus).FontSize(14).TextColor(t.Text.Alpha(alpha))
+		ui.Text(c, label).FontSize(13).FontWeight(500).TextColor(t.Text.Alpha(alpha)).NoWrap()
+	})
+	if live && row.Clicked() {
+		if ext {
+			a.chooseExternalFiles()
+		} else {
+			a.openNewModal("")
+		}
 	}
 }
 
@@ -722,23 +802,6 @@ func (a *App) spaceHeader(c *ui.Context, sp *space.Space, live bool) {
 		}
 		if live {
 			a.menuButton(c, more, func(m *ui.Menu) { a.listMenu(m, sp) })
-		}
-		addLabel, addTip := i18n.T("快速新建"), i18n.T("新建文档、数据库或白板")
-		if sp.IsExternal() {
-			addLabel, addTip = i18n.T("在外部空间打开文件"), i18n.T("只添加选中的文件，保留原位置")
-		}
-		add := iconButton(c, "space-new", iconPlus, addLabel, addTip, false).Size(24, 24).Shrink(0).Margin(0, 0, 0, 2)
-		if !live {
-			add.Opacity(0)
-		} else if !lit && !add.Hovered() && !a.newModal.open {
-			add.Opacity(0.55)
-		}
-		if live && add.Clicked() {
-			if sp.IsExternal() {
-				a.chooseExternalFiles()
-			} else {
-				a.openNewModal("")
-			}
 		}
 	})
 	if !live {
@@ -1426,6 +1489,11 @@ func (a *App) nodeMenu(c *ui.Context, m *ui.Menu, sp *space.Space, n *vault.Node
 		if menuItem(m, iconFolderPlus, i18n.T("在其中新建文件夹")).Chosen() {
 			a.newFolder(n.Path)
 		}
+		if !sp.IsExternal() {
+			if menuItem(m, iconLink, i18n.T("从网页链接导入…")).Chosen() {
+				a.openWebClipModal(n.Path, "")
+			}
+		}
 		if menuItem(m, pinIcon, pin).Chosen() {
 			a.togglePin(sp, n.Path)
 		}
@@ -1581,6 +1649,9 @@ func (a *App) listMenu(m *ui.Menu, sp *space.Space) {
 		a.newDatabase("")
 	}
 	a.templateMenu(m, "")
+	if menuItem(m, iconLink, i18n.T("从网页链接导入…")).Chosen() {
+		a.openWebClipModal("", "")
+	}
 	a.sortMenu(m, sp, "")
 	if menuItem(m, iconCalendar, i18n.T("今日笔记")).Shortcut(ui.Cmd|ui.Alt, ui.KeyT).Chosen() {
 		a.openDaily()
@@ -1817,56 +1888,6 @@ func (a *App) spaceBarGlyph(c *ui.Context, t *ui.Theme, emoji, symbol, name stri
 		g.Opacity(0.8)
 	default:
 		g.Opacity(0.42)
-	}
-}
-
-// newDocRow ends the tree with a dashed slot opening the Cra-style creation
-// modal (Document, Database, Whiteboard, Folder, Templates), sliding down
-// smoothly as new items appear above it.
-func (a *App) newDocRow(c *ui.Context) {
-	t := c.Theme()
-	label, tip := i18n.T("新建"), i18n.T("新建文档、数据库或白板")
-	open := a.state.ActiveSpace().IsExternal()
-	if open {
-		label, tip = i18n.T("打开文件…"), i18n.T("只添加选中的文件，保留原位置")
-	}
-	pulsing := false
-	if !a.newDocPulse.IsZero() {
-		const pulseDur = 260 * time.Millisecond
-		if rem := pulseDur - c.Now().Sub(a.newDocPulse); rem > 0 {
-			pulsing = true
-			c.After(rem)
-		} else {
-			a.newDocPulse = time.Time{}
-		}
-	}
-	rh, rad, insetY := a.sidebarRowHeight(), a.sidebarRowRadius(), a.sidebarRowInsetY()
-	row := ui.Row(c.Key("new-doc-row")).Height(rh).PaddingX(10).Gap(6).Radius(rad).Center().
-		Cursor(ui.CursorPointer).Focusable().Role(ui.RoleButton).Label(label).Tooltip(tip).
-		Background(ui.Transparent)
-	if pulsing || a.listDragging {
-		row.Transition(ui.ElementTransition{Animation: &listAnim, Position: true})
-	}
-	lit := row.Animate("lit", b2f(row.Hovered() || pulsing || a.newModal.open), 180*time.Millisecond)
-	fill, border := dashedSlotColors(t, lit)
-	row.Draw(func(p *ui.Painter, r ui.Rect) {
-		fr := ui.Rect{X: r.X + 0.5, Y: r.Y + insetY + 0.5, W: max(0, r.W-1), H: max(0, r.H-2*insetY-1)}
-		if fill.A > 0 {
-			p.Fill(fr, fill, rad)
-		}
-		p.StrokeDashed(fr, border, rad, 1)
-	})
-	alpha := 0.48 + 0.34*lit
-	row.Children(func() {
-		ui.Icon(c, iconPlus).FontSize(14).TextColor(t.Text.Alpha(alpha))
-		ui.Text(c, label).FontSize(13).FontWeight(500).TextColor(t.Text.Alpha(alpha)).NoWrap()
-	})
-	if row.Clicked() {
-		if open {
-			a.chooseExternalFiles()
-		} else {
-			a.openNewModal("")
-		}
 	}
 }
 

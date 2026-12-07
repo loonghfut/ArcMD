@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	stdcolor "image/color"
 	"math"
 	"net/url"
 	"path"
@@ -58,12 +59,55 @@ func SVGImageResource(svg *ui.SVG, local bool) ImageResource {
 	}
 }
 
+// RasterizeSVGResource validates svg and pre-rasterizes light (and optionally
+// dark) GPU-ready bitmaps off the UI thread so smooth scrolling does not
+// re-rasterize complex vector scenes on every fractional scroll frame.
+func RasterizeSVGResource(svg *ui.SVG, local, adaptive bool) ImageResource {
+	res := SVGImageResource(svg, local)
+	if res.Problem != ImageInvalid || res.SVG == nil {
+		return res
+	}
+	vw, vh, ok := validSVGDimensions(res.SVG.Size())
+	if !ok {
+		return res
+	}
+	const maxRasterSide = 1600
+	pw := max(1, int(math.Round(float64(vw)*2)))
+	ph := max(1, int(math.Round(float64(vh)*2)))
+	if pw > maxRasterSide || ph > maxRasterSide {
+		scale := float64(maxRasterSide) / float64(max(pw, ph))
+		pw = max(1, int(math.Round(float64(pw)*scale)))
+		ph = max(1, int(math.Round(float64(ph)*scale)))
+	}
+	if rgba := res.SVG.Image(pw, ph, stdcolor.NRGBA{R: 0x1F, G: 0x20, B: 0x23, A: 0xFF}); rgba != nil {
+		res.Bitmap = ui.NewBitmap(rgba)
+	}
+	if adaptive && res.SVGDark != nil {
+		if rgba := res.SVGDark.Image(pw, ph, stdcolor.NRGBA{R: 0xE3, G: 0xE4, B: 0xE7, A: 0xFF}); rgba != nil {
+			res.BitmapDark = ui.NewBitmap(rgba)
+		}
+	}
+	return res
+}
+
+// snapSVGRect rounds fractional DIP coordinates and dimensions so smooth
+// scrolling does not flip SVG target pixel heights by 1px and miss MyGo's cache.
+func snapSVGRect(r ui.Rect) ui.Rect {
+	return ui.Rect{
+		X: float32(math.Round(float64(r.X))),
+		Y: float32(math.Round(float64(r.Y))),
+		W: max(1, float32(math.Round(float64(r.W)))),
+		H: max(1, float32(math.Round(float64(r.H)))),
+	}
+}
+
 // ImageResource is a decoded picture, a picture whose header dimensions are
 // already known while its pixels decode in the background, or the reason it
 // could not be loaded. Local means the host can reveal its file or the nearest
 // existing folder.
 type ImageResource struct {
 	Bitmap        *ui.Bitmap
+	BitmapDark    *ui.Bitmap
 	SVG           *ui.SVG
 	SVGDark       *ui.SVG
 	Width, Height int
@@ -96,6 +140,14 @@ func (r ImageResource) SVGFor(dark bool) *ui.SVG {
 		return r.SVGDark
 	}
 	return r.SVG
+}
+
+// BitmapFor returns the dark-theme bitmap when available, falling back to Bitmap.
+func (r ImageResource) BitmapFor(dark bool) *ui.Bitmap {
+	if dark && r.BitmapDark != nil {
+		return r.BitmapDark
+	}
+	return r.Bitmap
 }
 
 // HasVisual reports whether the resource has a decoded raster bitmap or vector SVG.
@@ -172,16 +224,18 @@ func (e *Editor) EvictBitmaps() {
 		}
 	}
 	for i := range e.rows {
-		if f := e.rows[i].picture; f != nil && (f.resource.Bitmap != nil || len(f.resource.Frames) > 0) {
+		if f := e.rows[i].picture; f != nil && (f.resource.Bitmap != nil || f.resource.BitmapDark != nil || len(f.resource.Frames) > 0) {
 			f.resource.Bitmap = nil
+			f.resource.BitmapDark = nil
 			f.resource.Frames = nil
 			f.resource.Delays = nil
 			f.resource.Deferred = true
 		}
 		if l := e.rows[i].layout; l != nil {
 			for j := range l.objects {
-				if obj := &l.objects[j]; obj.hasImage && (obj.imageRes.Bitmap != nil || len(obj.imageRes.Frames) > 0) {
+				if obj := &l.objects[j]; obj.hasImage && (obj.imageRes.Bitmap != nil || obj.imageRes.BitmapDark != nil || len(obj.imageRes.Frames) > 0) {
 					obj.imageRes.Bitmap = nil
+					obj.imageRes.BitmapDark = nil
 					obj.imageRes.Frames = nil
 					obj.imageRes.Delays = nil
 					obj.imageRes.Deferred = true
@@ -337,6 +391,7 @@ type imageViewer struct {
 	origin       ui.Rect
 	name         string
 	bitmap       *ui.Bitmap
+	bitmapDark   *ui.Bitmap
 	frames       []*ui.Bitmap
 	delays       []time.Duration
 	width        int
@@ -365,6 +420,13 @@ func (v *imageViewer) svgFor(dark bool) *ui.SVG {
 		return v.svgDark
 	}
 	return v.svg
+}
+
+func (v *imageViewer) bitmapFor(dark bool) *ui.Bitmap {
+	if dark && v.bitmapDark != nil {
+		return v.bitmapDark
+	}
+	return v.bitmap
 }
 
 func (v *imageViewer) intrinsicSize() (float32, float32) {
@@ -823,8 +885,8 @@ func (e *Editor) paintImage(p *ui.Painter, bounds ui.Rect, row row, t *ui.Theme)
 	drawBody := func() {
 		if f.resource.HasVisual() {
 			var src ui.ImageSource
-			if f.resource.Bitmap != nil {
-				bitmap := f.resource.Bitmap
+			var isSVG bool
+			if bitmap := f.resource.BitmapFor(t.Dark); bitmap != nil {
 				if !e.printing && !e.reduceMotion && r.Y+r.H > bounds.Y+e.Scroll.Y && r.Y < bounds.Y+e.Scroll.Y+e.viewport {
 					// An animated GIF in view plays.
 					frame, next := f.resource.frameAt(p.Now())
@@ -836,6 +898,7 @@ func (e *Editor) paintImage(p *ui.Painter, bounds ui.Rect, row row, t *ui.Theme)
 				src = bitmap
 			} else if svg := f.resource.SVGFor(t.Dark); svg != nil {
 				src = svg
+				isSVG = true
 			}
 			p.Shadow(r, 8, 0, 2, 10, 0, e.page.ImageShadow)
 			barBox, viewH, contentH, scrollY, compact := e.imageVScrollFor(row)
@@ -843,6 +906,9 @@ func (e *Editor) paintImage(p *ui.Painter, bounds ui.Rect, row row, t *ui.Theme)
 				imgRect := r
 				if compact {
 					imgRect = ui.Rect{X: r.X, Y: r.Y - scrollY, W: r.W, H: contentH}
+				}
+				if isSVG {
+					imgRect = snapSVGRect(imgRect)
 				}
 				p.Image(src, imgRect, ui.Contain)
 				if !e.printing && !e.reduceMotion && !f.resource.LoadedAt.IsZero() {
@@ -976,7 +1042,7 @@ func (e *Editor) paintFileDropPreview(p *ui.Painter, bounds ui.Rect, t *ui.Theme
 }
 
 func (e *Editor) imageControls(c *ui.Context, o Options) {
-	if e.printing {
+	if e.printing || e.dragActive {
 		return
 	}
 	for i := range e.visibleRows(0) {
@@ -1412,17 +1478,18 @@ func (e *Editor) openImageLightbox(c *ui.Context, name string, res ImageResource
 		}
 	}
 	e.imageViewer = imageViewer{
-		open:     true,
-		name:     name,
-		bitmap:   bmp,
-		frames:   res.Frames,
-		delays:   res.Delays,
-		width:    res.Width,
-		height:   res.Height,
-		svg:      res.SVGFor(false),
-		svgDark:  res.SVGFor(true),
-		origin:   origin,
-		openedAt: c.Now(),
+		open:       true,
+		name:       name,
+		bitmap:     bmp,
+		bitmapDark: res.BitmapDark,
+		frames:     res.Frames,
+		delays:     res.Delays,
+		width:      res.Width,
+		height:     res.Height,
+		svg:        res.SVGFor(false),
+		svgDark:    res.SVGFor(true),
+		origin:     origin,
+		openedAt:   c.Now(),
 	}
 }
 

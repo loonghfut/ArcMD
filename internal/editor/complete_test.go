@@ -112,7 +112,7 @@ func TestWordGoalFromTheCount(t *testing.T) {
 		w, _ := c.Size()
 		ui.Column(c).Fill().Children(func() {
 			e.Corner(c)
-			View(c, e, Options{Width: w, Theme: c.Theme()})
+			View(c, e, Options{Width: w, Theme: c.Theme(), ShowWordBadge: true})
 		})
 	}, 900, 650)
 	tt.Frame()

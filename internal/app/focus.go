@@ -361,6 +361,7 @@ func (a *App) editorOptionsFor(c *ui.Context, width float32, focus bool, d *docu
 		FontFamily:         a.prefs.BodyFamily(),
 		DocTitle:           docTitle,
 		HideFrontmatter:    hasDB,
+		ShowWordBadge:      true,
 		Column:             a.prefs.Column(),
 		FullWidth:          a.prefs.FullWidth(),
 		CompactMargins:     a.isCompactMobile(a.winW),

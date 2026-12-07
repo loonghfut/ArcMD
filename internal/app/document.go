@@ -1945,7 +1945,7 @@ func (d *document) releaseShownImagePixels(now time.Time) {
 		return
 	}
 	for url, c := range d.imgCache {
-		if c.pixelsReleased || c.loading || c.resource.Bitmap == nil || len(c.resource.Frames) > 0 || c.resource.LoadedAt.IsZero() {
+		if c.pixelsReleased || c.loading || c.resource.Bitmap == nil || c.resource.SVG != nil || len(c.resource.Frames) > 0 || c.resource.LoadedAt.IsZero() {
 			continue
 		}
 		if now.Sub(c.resource.LoadedAt) >= 200*time.Millisecond {
@@ -2325,7 +2325,8 @@ func decodeImageBytes(data []byte, local bool) editor.ImageResource {
 	}
 	if looksLikeSVG(data) {
 		if svg, err := ui.ParseSVG(data); err == nil {
-			return editor.SVGImageResource(svg, local)
+			adaptive := bytes.Contains(data, []byte("prefers-color-scheme")) || bytes.Contains(data, []byte("currentColor"))
+			return editor.RasterizeSVGResource(svg, local, adaptive)
 		}
 	}
 	return editor.ImageResource{Problem: editor.ImageUnsupported, Local: local}

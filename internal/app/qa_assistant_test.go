@@ -55,6 +55,7 @@ func TestAssistantCreateEditLiveSyncAndUndo(t *testing.T) {
 	}}
 
 	a, _ := assistantTestApp(t, model)
+	a.prefs.AI.WritePolicy = prefs.AIWriteAuto
 	sp := a.state.ActiveSpace()
 	if a.doc == nil || a.doc.rel != "Welcome.md" {
 		t.Fatalf("expected Welcome.md open, got %+v", a.doc)
@@ -297,11 +298,11 @@ func TestAssistantModeToolSets(t *testing.T) {
 			hasEdit = true
 		}
 	}
-	if !hasCreate || !hasEdit || len(model.reqs[0].Tools) <= 6 {
+	if !hasCreate || !hasEdit || len(model.reqs[0].Tools) <= 7 {
 		t.Fatalf("ModeAssistant should expose write tools, got %d tools", len(model.reqs[0].Tools))
 	}
 
-	// Switch to ModeAsk: strictly read-only 6 SpaceTools.
+	// Switch to ModeAsk: strictly read-only 7 SpaceTools.
 	a.setQAMode(agent.ModeAsk)
 	if got := a.qaMode(); got != agent.ModeAsk {
 		t.Fatalf("qaMode = %q, want %q", got, agent.ModeAsk)
@@ -312,12 +313,12 @@ func TestAssistantModeToolSets(t *testing.T) {
 	if len(model.reqs) != 2 {
 		t.Fatalf("reqs = %d", len(model.reqs))
 	}
-	if len(model.reqs[1].Tools) != 6 {
-		t.Fatalf("ModeAsk should expose exactly 6 read-only tools, got %d", len(model.reqs[1].Tools))
+	if len(model.reqs[1].Tools) != 7 {
+		t.Fatalf("ModeAsk should expose exactly 7 read-only tools, got %d", len(model.reqs[1].Tools))
 	}
 	for _, spec := range model.reqs[1].Tools {
 		switch spec.Name {
-		case agent.ToolSearch, agent.ToolGlob, agent.ToolGrep, agent.ToolRead, agent.ToolOutline, agent.ToolLinks:
+		case agent.ToolSearch, agent.ToolGlob, agent.ToolGrep, agent.ToolRead, agent.ToolReadImage, agent.ToolOutline, agent.ToolLinks:
 		default:
 			t.Fatalf("unexpected non-read-only tool in ModeAsk: %q", spec.Name)
 		}
@@ -391,6 +392,7 @@ func TestAssistantConversationPersistenceAcrossReload(t *testing.T) {
 		reply("已为你创建《持久笔记》。"),
 	}}
 	a, _ := assistantTestApp(t, model)
+	a.prefs.AI.WritePolicy = prefs.AIWriteAuto
 	spID := a.state.ActiveSpace().ID
 
 	a.qa.input = "新建一篇持久笔记"

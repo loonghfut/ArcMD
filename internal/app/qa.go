@@ -102,9 +102,21 @@ type qaState struct {
 	disablePersist bool
 	// persistMu serializes background conversation history saves and clears.
 	// Stored as a pointer so qaState remains safely copyable in debug/test logs.
-	persistMu *sync.Mutex
+	persistMu    *sync.Mutex
+	persistQueue *qaPersistQueue
 	// deliver overrides main-thread callback dispatch in async tests.
 	deliver func(func())
+
+	// Multi-session history sidebar state.
+	historyOpen        bool
+	historySearchOpen  bool
+	historyQuery       string
+	historyDeleteSpace string
+	historyDeleteID    string
+	historyDeleteTitle string
+	sessionLists       map[string][]agent.SessionSummary
+	listsLoaded        map[string]bool
+	deletedSessions    map[string]bool
 }
 
 // qaSession is one space's conversation.
@@ -112,14 +124,17 @@ type qaSession struct {
 	spaceID string
 	// id is the conversation's ID for services that route by it; a new
 	// conversation gets another.
-	id       string
-	history  []agent.Message
-	turns    []*qaTurn
-	cancel   context.CancelFunc
-	list     ui.ListState
-	rows     []qaRow
-	rowState []qaRowsState
-	preview  qaPreviewState
+	id        string
+	title     string
+	createdAt time.Time
+	updatedAt time.Time
+	history   []agent.Message
+	turns     []*qaTurn
+	cancel    context.CancelFunc
+	list      ui.ListState
+	rows      []qaRow
+	rowState  []qaRowsState
+	preview   qaPreviewState
 }
 
 func (s *qaSession) running() bool {
@@ -131,11 +146,12 @@ type qaTurn struct {
 	question string
 	// start is the length of the history before the question, to which a
 	// retry rolls it back.
-	start    int
-	steps    []*qaStep
-	answer   string
-	thinking bool
-	running  bool
+	start      int
+	steps      []*qaStep
+	narratives []qaNarrative
+	answer     string
+	thinking   bool
+	running    bool
 	// revealing outlives the provider: buffered text and its final fade must
 	// finish even if all deltas and the done event arrive before one UI frame.
 	revealing bool
@@ -158,13 +174,24 @@ type qaTurn struct {
 }
 
 // stepsOpen reports whether the agent exploration timeline is expanded.
-// By default it stays open while exploring and folds once the answer streams,
-// unless the user explicitly toggled it.
+// By default it stays open throughout an active agent run so pre-tool
+// narratives do not collapse and re-expand the card on every tool round,
+// and folds once the run completes unless the user explicitly toggled it.
 func (t *qaTurn) stepsOpen() bool {
 	if t.userToggled {
 		return t.expanded
 	}
-	return t.expanded || ((t.running || t.revealing) && t.displayAnswer() == "")
+	if t.expanded {
+		return true
+	}
+	return t.running
+}
+
+// qaNarrative is pre-tool text the model streamed before calling tools,
+// archived in timeline order so streamed words never vanish on StepDone.
+type qaNarrative struct {
+	text      string
+	stepIndex int
 }
 
 // qaStep is one tool call, as the panel lists it.
@@ -606,6 +633,20 @@ func (a *App) ask(spaceID, question string) {
 	if s.id == "" {
 		s.id = agent.NewSessionID()
 	}
+	if a.qa.deletedSessions != nil {
+		delete(a.qa.deletedSessions, s.id)
+	}
+	ts := a.now
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	if s.createdAt.IsZero() {
+		s.createdAt = ts
+	}
+	s.updatedAt = ts
+	if strings.TrimSpace(s.title) == "" {
+		s.title = agent.CleanSummaryText(question, 40)
+	}
 	settings.Session = s.id
 	var provider agent.Provider = settings.Provider()
 	if a.qa.provider != nil {
@@ -635,7 +676,7 @@ func (a *App) ask(spaceID, question string) {
 		deliver = func(f func()) { a.win.Update(f) }
 		async = true
 	}
-	bridge := a.newQAActionBridge(spaceID, fs, turn, deliver, async)
+	bridge := a.newQAActionBridge(s, spaceID, fs, turn, deliver, async)
 	run := func() {
 		overview, _ := fs.Overview(6000)
 		var tools []agent.Tool
@@ -687,8 +728,18 @@ func (t *qaTurn) apply(e agent.Event) {
 		t.retrying = false
 		t.thinking = false
 		if len(e.Message.Calls) > 0 {
-			// What the model said before calling tools was thinking aloud,
-			// not the answer.
+			// Archive any text the model streamed before calling tools so
+			// it stays visible in timeline order instead of disappearing.
+			note := strings.TrimSpace(t.answer)
+			if note == "" {
+				note = strings.TrimSpace(e.Message.Text)
+			}
+			if note != "" {
+				t.narratives = append(t.narratives, qaNarrative{
+					text:      note,
+					stepIndex: len(t.steps),
+				})
+			}
 			t.answer = ""
 			t.revealing = false
 			t.epoch++
@@ -713,9 +764,7 @@ func (a *App) finishQA(s *qaSession, t *qaTurn, added []agent.Message, err error
 	s.cancel = nil
 	t.running, t.thinking, t.retrying = false, false, false
 	if t.pendingApproval != nil && !t.pendingApproval.resolved {
-		t.pendingApproval.resolved = true
-		t.pendingApproval.allowed = false
-		t.actionVer++
+		a.resolveQAApproval(t, false)
 	}
 	s.history = append(s.history, added...)
 	if n := len(s.history); n == 0 || s.history[n-1].Role != agent.Assistant || len(s.history[n-1].Calls) > 0 {
@@ -739,7 +788,16 @@ func (a *App) finishQA(s *qaSession, t *qaTurn, added []agent.Message, err error
 			a.petOnAIDone()
 		}
 	}
-	a.saveQASession(s.spaceID, s)
+	ts := a.now
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	s.updatedAt = ts
+	if s.id != "" && a.qa.deletedSessions != nil && a.qa.deletedSessions[s.id] {
+		return
+	}
+	isActive := a.qa.sessions != nil && a.qa.sessions[s.spaceID] == s
+	a.saveQASessionWithActive(s.spaceID, s, isActive)
 }
 
 // stopQA stops the active space's question.
@@ -759,9 +817,7 @@ func (a *App) stopQA() {
 			t.stopped = true
 		}
 		if t.pendingApproval != nil && !t.pendingApproval.resolved {
-			t.pendingApproval.resolved = true
-			t.pendingApproval.allowed = false
-			t.actionVer++
+			a.resolveQAApproval(t, false)
 		}
 		t.stream.sync(t.answer, a.now)
 	}
@@ -781,27 +837,14 @@ func (a *App) retryQA(spaceID string, t *qaTurn) {
 	a.ask(spaceID, t.question)
 }
 
-// clearQA starts a new conversation in the active space.
+// clearQA starts a new conversation in the active space, archiving any existing
+// non-empty conversation into the space's history list.
 func (a *App) clearQA() {
 	sp := a.state.ActiveSpace()
 	if sp == nil {
 		return
 	}
-	s := a.qaSession(sp.ID)
-	if s.cancel != nil {
-		s.cancel()
-	}
-	if len(s.turns) > 0 {
-		t := s.turns[len(s.turns)-1]
-		if t.pendingApproval != nil && !t.pendingApproval.resolved {
-			t.pendingApproval.resolved = true
-			t.pendingApproval.allowed = false
-			t.actionVer++
-		}
-	}
-	a.qa.sessions[sp.ID] = &qaSession{spaceID: sp.ID, list: ui.ListState{FollowEnd: true, FollowAnimation: &ui.Smooth}}
-	a.clearQASessionStore(sp.ID)
-	a.qa.focusInput = true
+	a.newQASession(sp.ID)
 }
 
 // openCitation opens the cited document of the space at the cited block.
@@ -980,11 +1023,12 @@ type qaStepMeta struct {
 
 func stepMeta(call agent.ToolCall) qaStepMeta {
 	var args struct {
-		Query   string `json:"query"`
-		Pattern string `json:"pattern"`
-		Path    string `json:"path"`
-		Start   int    `json:"start_line"`
-		End     int    `json:"end_line"`
+		Query    string `json:"query"`
+		Pattern  string `json:"pattern"`
+		Path     string `json:"path"`
+		Document string `json:"document"`
+		Start    int    `json:"start_line"`
+		End      int    `json:"end_line"`
 	}
 	_ = json.Unmarshal([]byte(call.Args), &args)
 	switch call.Name {
@@ -1025,6 +1069,24 @@ func stepMeta(call agent.ToolCall) qaStepMeta {
 			docPath: args.Path,
 			from:    from,
 			to:      to,
+		}
+	case agent.ToolReadImage:
+		sub := path.Base(strings.ReplaceAll(strings.TrimSpace(args.Path), `\`, "/"))
+		if sub == "" || sub == "." || sub == "/" {
+			sub = args.Path
+		}
+		scope := ""
+		if args.Document != "" {
+			scope = vault.Title(args.Document)
+		}
+		return qaStepMeta{
+			verb:    i18n.T("查看图片"),
+			active:  i18n.T("正在查看图片"),
+			subject: sub,
+			scope:   scope,
+			docPath: args.Document,
+			from:    1,
+			to:      1,
 		}
 	case agent.ToolGlob:
 		sub := args.Pattern

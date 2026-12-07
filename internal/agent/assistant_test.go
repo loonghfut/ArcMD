@@ -100,6 +100,8 @@ func TestAssistantPromptModesAndSelection(t *testing.T) {
 		"manage_database",
 		"history_and_export",
 		`mode="patch"`,
+		"```mermaid",
+		"embedInDoc",
 		"[path#L12]",
 		"prompt injection",
 		"Notes/Plan.md",
@@ -126,12 +128,12 @@ func TestAssistantPromptModesAndSelection(t *testing.T) {
 }
 
 func TestAssistantToolsCatalogAndNilExec(t *testing.T) {
-	if got := len(AssistantTools(nil, nil, nil, nil)); got != 6 {
-		t.Fatalf("nil exec should return 6 SpaceTools, got %d", got)
+	if got := len(AssistantTools(nil, nil, nil, nil)); got != 7 {
+		t.Fatalf("nil exec should return 7 SpaceTools, got %d", got)
 	}
 	tools := AssistantTools(nil, &fakeExecutor{}, nil, nil)
-	if len(tools) != 16 {
-		t.Fatalf("expected 16 tools (6 SpaceTools + 10 action tools), got %d", len(tools))
+	if len(tools) != 17 {
+		t.Fatalf("expected 17 tools (7 SpaceTools + 10 action tools), got %d", len(tools))
 	}
 	seen := map[string]bool{}
 	for _, tl := range tools {
@@ -151,7 +153,7 @@ func TestAssistantToolsCatalogAndNilExec(t *testing.T) {
 		}
 	}
 	for _, name := range []string{
-		ToolSearch, ToolGlob, ToolGrep, ToolRead, ToolOutline, ToolLinks,
+		ToolSearch, ToolGlob, ToolGrep, ToolRead, ToolReadImage, ToolOutline, ToolLinks,
 		ToolCreateDoc, ToolEditDoc, ToolOrganizeDoc, ToolDailyNote,
 		ToolManageTasks, ToolSpaceGraph, ToolDocProperties,
 		ToolWriteWhiteboard, ToolManageDatabase, ToolHistoryExport,
@@ -166,17 +168,18 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 	ctx := context.Background()
 
 	type tc struct {
-		name          string
-		tool          string
-		args          string
-		wantAction    string
-		wantParams    map[string]any
-		forbidKeys    []string
-		wantNotice    bool
-		wantUndoable  bool
-		wantNoticeOut string
-		mockResult    any
-		allowApproval bool
+		name            string
+		tool            string
+		args            string
+		wantAction      string
+		wantParams      map[string]any
+		forbidKeys      []string
+		wantNotice      bool
+		wantUndoable    bool
+		wantNoticeOut   string
+		mockResult      any
+		wantApprove     bool
+		wantDestructive bool
 	}
 
 	cases := []tc{
@@ -187,7 +190,8 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantAction: "doc.create",
 			wantParams: map[string]any{"path": "Notes/New.md", "title": "New", "pin": true, "open": true},
 			wantNotice: true, wantUndoable: true,
-			mockResult: map[string]any{"path": "Notes/New.md", "title": "New"},
+			wantApprove: true,
+			mockResult:  map[string]any{"path": "Notes/New.md", "title": "New"},
 		},
 		{
 			name:       "edit_doc patch",
@@ -196,7 +200,8 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantAction: "doc.edit",
 			wantParams: map[string]any{"path": "Notes/New.md", "mode": "patch", "oldText": "foo", "newText": "bar", "replaceAll": true},
 			wantNotice: true, wantUndoable: true,
-			mockResult: map[string]any{"path": "Notes/New.md", "mode": "patch"},
+			wantApprove: true,
+			mockResult:  map[string]any{"path": "Notes/New.md", "mode": "patch"},
 		},
 		{
 			name:       "edit_doc append heading",
@@ -205,6 +210,7 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantAction: "doc.edit",
 			wantParams: map[string]any{"path": "Notes/New.md", "mode": "append", "heading": "## 进展", "content": "- 完成"},
 			wantNotice: true, wantUndoable: true,
+			wantApprove: true,
 		},
 		{
 			name:       "organize_doc rename",
@@ -213,7 +219,8 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantAction: "doc.organize",
 			wantParams: map[string]any{"op": "rename", "path": "Notes/Old.md", "newName": "Renamed"},
 			wantNotice: true, wantUndoable: false,
-			mockResult: map[string]any{"from": "Notes/Old.md", "to": "Notes/Renamed.md"},
+			wantApprove: true,
+			mockResult:  map[string]any{"from": "Notes/Old.md", "to": "Notes/Renamed.md"},
 		},
 		{
 			name:       "organize_doc open has no write notice",
@@ -230,8 +237,9 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantAction: "doc.delete",
 			wantParams: map[string]any{"op": "trash", "path": "Notes/Old.md"},
 			wantNotice: true, wantUndoable: false,
-			allowApproval: true,
-			mockResult:    map[string]any{"trashed": "Notes/Old.md", "backedUp": true},
+			wantApprove:     true,
+			wantDestructive: true,
+			mockResult:      map[string]any{"trashed": "Notes/Old.md", "backedUp": true},
 		},
 		{
 			name:       "daily_note info",
@@ -258,7 +266,8 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantParams: map[string]any{"content": "- 复盘", "heading": "## 今日", "open": true},
 			forbidKeys: []string{"op"},
 			wantNotice: true, wantUndoable: true,
-			mockResult: map[string]any{"path": "Daily/2026-05-10.md", "date": "2026-05-10"},
+			wantApprove: true,
+			mockResult:  map[string]any{"path": "Daily/2026-05-10.md", "date": "2026-05-10"},
 		},
 		{
 			name:       "daily_note prepend",
@@ -268,6 +277,7 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantParams: map[string]any{"content": "置顶"},
 			forbidKeys: []string{"op"},
 			wantNotice: true, wantUndoable: true,
+			wantApprove: true,
 		},
 		{
 			name:       "manage_tasks list",
@@ -286,7 +296,8 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantParams: map[string]any{"path": "Notes/Tasks.md", "line": float64(4), "op": "done"},
 			forbidKeys: []string{"action", "taskOp"},
 			wantNotice: true, wantUndoable: true,
-			mockResult: map[string]any{"path": "Notes/Tasks.md", "line": 4, "text": "写文档", "done": true},
+			wantApprove: true,
+			mockResult:  map[string]any{"path": "Notes/Tasks.md", "line": 4, "text": "写文档", "done": true},
 		},
 		{
 			name:       "manage_tasks update fallback taskOp",
@@ -296,6 +307,7 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantParams: map[string]any{"path": "Notes/Tasks.md", "line": float64(5), "op": "set", "status": "/"},
 			forbidKeys: []string{"action", "taskOp"},
 			wantNotice: true, wantUndoable: true,
+			wantApprove: true,
 		},
 		{
 			name:       "space_graph tags",
@@ -359,6 +371,7 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantParams: map[string]any{"path": "Notes/A.md", "name": "priority", "value": float64(1), "type": "number"},
 			forbidKeys: []string{"op"},
 			wantNotice: true, wantUndoable: true,
+			wantApprove: true,
 		},
 		{
 			name:       "doc_properties remove",
@@ -368,6 +381,7 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantParams: map[string]any{"path": "Notes/A.md", "name": "draft"},
 			forbidKeys: []string{"op"},
 			wantNotice: true, wantUndoable: true,
+			wantApprove: true,
 		},
 		{
 			name:       "doc_properties aliases",
@@ -382,8 +396,9 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			args:       `{"path":"Diagrams/Arch.excalidraw.svg","mermaid":"graph LR\nA-->B","embedInDoc":"Notes/Arch.md","caption":"架构图","open":true}`,
 			wantAction: "whiteboard.write",
 			wantParams: map[string]any{"path": "Diagrams/Arch.excalidraw.svg", "mermaid": "graph LR\nA-->B", "embedInDoc": "Notes/Arch.md", "caption": "架构图", "open": true},
-			wantNotice: true, wantUndoable: false,
-			mockResult: map[string]any{"path": "Diagrams/Arch.excalidraw.svg", "embeddedIn": "Notes/Arch.md"},
+			wantNotice: true, wantUndoable: true,
+			wantApprove: true,
+			mockResult:  map[string]any{"path": "Diagrams/Arch.excalidraw.svg", "embeddedIn": "Notes/Arch.md"},
 		},
 		{
 			name:       "manage_database inspect",
@@ -392,6 +407,16 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantAction: "database.schema",
 			wantParams: map[string]any{"op": "inspect", "path": "Tasks.db.md"},
 			wantNotice: false,
+		},
+		{
+			name:       "manage_database embed_view",
+			tool:       ToolManageDatabase,
+			args:       `{"op":"embed_view","path":"Tasks.db.md","embedInDoc":"Notes/Overview.md"}`,
+			wantAction: "database.schema",
+			wantParams: map[string]any{"op": "embed_view", "path": "Tasks.db.md", "embedInDoc": "Notes/Overview.md"},
+			wantNotice: true, wantUndoable: true,
+			wantApprove: true,
+			mockResult:  map[string]any{"database": "Tasks.db.md", "embeddedIn": "Notes/Overview.md"},
 		},
 		{
 			name:       "manage_database query_records normalizes view object",
@@ -408,6 +433,7 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantAction: "database.records",
 			wantParams: map[string]any{"op": "add", "path": "Tasks.db.md", "title": "Fix bug"},
 			wantNotice: true, wantUndoable: false,
+			wantApprove: true,
 		},
 		{
 			name:       "manage_database delete_record",
@@ -416,7 +442,8 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantAction: "database.records",
 			wantParams: map[string]any{"op": "delete", "path": "Tasks.db.md", "record": "rec_1"},
 			wantNotice: true, wantUndoable: false,
-			allowApproval: true,
+			wantApprove:     true,
+			wantDestructive: true,
 		},
 		{
 			name:       "manage_database delete_property",
@@ -425,7 +452,8 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantAction: "database.schema",
 			wantParams: map[string]any{"op": "delete_property", "path": "Tasks.db.md"},
 			wantNotice: true, wantUndoable: false,
-			allowApproval: true,
+			wantApprove:     true,
+			wantDestructive: true,
 		},
 		{
 			name:       "manage_database delete_view",
@@ -434,7 +462,8 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantAction: "database.schema",
 			wantParams: map[string]any{"op": "delete_view", "path": "Tasks.db.md"},
 			wantNotice: true, wantUndoable: false,
-			allowApproval: true,
+			wantApprove:     true,
+			wantDestructive: true,
 		},
 		{
 			name:       "history_and_export list",
@@ -468,8 +497,9 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantParams: map[string]any{"path": "Notes/A.md", "version": "2"},
 			forbidKeys: []string{"op"},
 			wantNotice: true, wantUndoable: true,
-			allowApproval: true,
-			mockResult:    map[string]any{"path": "Notes/A.md", "restoredID": "v2.md"},
+			wantApprove:     true,
+			wantDestructive: true,
+			mockResult:      map[string]any{"path": "Notes/A.md", "restoredID": "v2.md"},
 		},
 		{
 			name:       "history_and_export template_list",
@@ -494,6 +524,7 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			wantParams: map[string]any{"path": "Notes/A.md", "format": "pdf", "out": "/tmp/a.pdf"},
 			forbidKeys: []string{"op"},
 			wantNotice: true, wantUndoable: false,
+			wantApprove:   true,
 			wantNoticeOut: "/tmp/a.pdf",
 			mockResult:    map[string]any{"path": "Notes/A.md", "format": "pdf", "out": "/tmp/a.pdf", "pages": 2},
 		},
@@ -511,9 +542,11 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			}
 			var notices []ActionNotice
 			approveCalled := false
+			var gotReq ApprovalRequest
 			approve := func(_ context.Context, req ApprovalRequest) (bool, error) {
 				approveCalled = true
-				return c.allowApproval, nil
+				gotReq = req
+				return c.wantApprove, nil
 			}
 			tools := AssistantTools(nil, exec, approve, func(n ActionNotice, _ any) {
 				notices = append(notices, n)
@@ -526,8 +559,11 @@ func TestAssistantToolsRoutingAndParamMapping(t *testing.T) {
 			if out == "" {
 				t.Fatal("expected non-empty output")
 			}
-			if approveCalled != c.allowApproval {
-				t.Fatalf("approveCalled = %v, want %v", approveCalled, c.allowApproval)
+			if approveCalled != c.wantApprove {
+				t.Fatalf("approveCalled = %v, want %v", approveCalled, c.wantApprove)
+			}
+			if approveCalled && gotReq.Destructive != c.wantDestructive {
+				t.Fatalf("req.Destructive = %v, want %v (req=%+v)", gotReq.Destructive, c.wantDestructive, gotReq)
 			}
 			if len(exec.calls) != 1 {
 				t.Fatalf("exec called %d times, want 1", len(exec.calls))
@@ -612,6 +648,13 @@ func TestApprovalGateBehavior(t *testing.T) {
 			args:       `{"op":"delete_view","path":"Tasks.db.md","view":{"name":"Board"}}`,
 			wantAction: "database.schema",
 			wantRefuse: "User declined deleting view Board from Tasks.db.md.",
+		},
+		{
+			name:       "edit_doc replace",
+			tool:       ToolEditDoc,
+			args:       `{"path":"Notes/Exist.md","mode":"replace","content":"# Replaced"}`,
+			wantAction: "doc.edit",
+			wantRefuse: "User declined replacing Notes/Exist.md.",
 		},
 		{
 			name:       "manage_database create overwrite=true",
@@ -705,38 +748,92 @@ func TestApprovalGateBehavior(t *testing.T) {
 	}
 }
 
-func TestSafeWritesNeverPromptApproval(t *testing.T) {
-	exec := &fakeExecutor{}
-	approveCalled := false
-	tools := AssistantTools(nil, exec, func(_ context.Context, _ ApprovalRequest) (bool, error) {
-		approveCalled = true
+func TestReadOnlyOpsNeverPromptAndWritesRequireApproval(t *testing.T) {
+	// 1. Strictly read-only ops must never invoke approve.
+	readExec := &fakeExecutor{}
+	readApproveCalled := false
+	readTools := AssistantTools(nil, readExec, func(_ context.Context, _ ApprovalRequest) (bool, error) {
+		readApproveCalled = true
 		return false, nil
 	}, nil)
-
-	safeCalls := []struct {
+	readOnlyCalls := []struct {
 		tool string
 		args string
 	}{
-		{ToolCreateDoc, `{"path":"A.md","content":"# A"}`},
-		{ToolEditDoc, `{"path":"A.md","mode":"patch","oldText":"A","newText":"B"}`},
-		{ToolOrganizeDoc, `{"op":"rename","path":"A.md","newName":"B"}`},
-		{ToolDailyNote, `{"op":"append","content":"note"}`},
-		{ToolManageTasks, `{"op":"update","path":"A.md","line":1,"action":"toggle"}`},
-		{ToolDocProperties, `{"op":"set","path":"A.md","name":"k","value":"v"}`},
-		{ToolWriteWhiteboard, `{"path":"B.excalidraw.svg","mermaid":"graph TD\nA-->B"}`},
-		{ToolManageDatabase, `{"op":"create","path":"T.db.md","title":"T"}`},
-		{ToolManageDatabase, `{"op":"add_record","path":"T.db.md","title":"Row 1"}`},
-		{ToolHistoryExport, `{"op":"export","path":"A.md","format":"pdf"}`},
+		{ToolOrganizeDoc, `{"op":"open","path":"A.md"}`},
+		{ToolOrganizeDoc, `{"op":"list_trash"}`},
+		{ToolDailyNote, `{"op":"info"}`},
+		{ToolDailyNote, `{"op":"read"}`},
+		{ToolManageTasks, `{"op":"list"}`},
+		{ToolSpaceGraph, `{"op":"tags"}`},
+		{ToolDocProperties, `{"op":"list"}`},
+		{ToolDocProperties, `{"op":"read","path":"A.md","name":"status"}`},
+		{ToolDocProperties, `{"op":"aliases"}`},
+		{ToolManageDatabase, `{"op":"inspect","path":"T.db.md"}`},
+		{ToolManageDatabase, `{"op":"query_records","path":"T.db.md"}`},
+		{ToolHistoryExport, `{"op":"history_list","path":"A.md"}`},
+		{ToolHistoryExport, `{"op":"template_list"}`},
 	}
-
-	for _, sc := range safeCalls {
-		tl := findTool(t, tools, sc.tool)
-		if _, err := tl.Run(context.Background(), json.RawMessage(sc.args)); err != nil {
-			t.Fatalf("%s(%s) failed: %v", sc.tool, sc.args, err)
+	for _, rc := range readOnlyCalls {
+		tl := findTool(t, readTools, rc.tool)
+		if _, err := tl.Run(context.Background(), json.RawMessage(rc.args)); err != nil {
+			t.Fatalf("%s(%s) failed: %v", rc.tool, rc.args, err)
 		}
 	}
-	if approveCalled {
-		t.Fatal("safe writes must never invoke approve callback")
+	if readApproveCalled {
+		t.Fatal("read-only ops must never invoke approve callback")
+	}
+
+	// 2. All non-destructive write ops must invoke approve with Destructive=false and abort cleanly when declined.
+	normalWrites := []struct {
+		tool        string
+		args        string
+		wantContain string
+	}{
+		{ToolCreateDoc, `{"path":"A.md","content":"# A"}`, "A.md"},
+		{ToolEditDoc, `{"path":"A.md","mode":"patch","oldText":"A","newText":"B"}`, "局部修改"},
+		{ToolEditDoc, `{"path":"A.md","mode":"append","content":"hi"}`, "追加"},
+		{ToolOrganizeDoc, `{"op":"rename","path":"A.md","newName":"B"}`, "A.md"},
+		{ToolDailyNote, `{"op":"append","content":"note"}`, "今日笔记"},
+		{ToolManageTasks, `{"op":"update","path":"A.md","line":1,"action":"toggle"}`, "A.md"},
+		{ToolDocProperties, `{"op":"set","path":"A.md","name":"k","value":"v"}`, "k"},
+		{ToolWriteWhiteboard, `{"path":"B.excalidraw.svg","mermaid":"graph TD\nA-->B"}`, "B.excalidraw.svg"},
+		{ToolWriteWhiteboard, `{"path":"B.excalidraw.svg","mermaid":"graph TD\nA-->B","embedInDoc":"Notes/Arch.md"}`, "Notes/Arch.md"},
+		{ToolManageDatabase, `{"op":"create","path":"T.db.md","title":"T"}`, "T.db.md"},
+		{ToolManageDatabase, `{"op":"add_record","path":"T.db.md","title":"Row 1"}`, "T.db.md"},
+		{ToolManageDatabase, `{"op":"embed_view","path":"T.db.md","embedInDoc":"Notes/Arch.md"}`, "Notes/Arch.md"},
+		{ToolHistoryExport, `{"op":"export","path":"A.md","format":"pdf"}`, "PDF"},
+	}
+
+	for _, nw := range normalWrites {
+		exec := &fakeExecutor{}
+		var gotReq ApprovalRequest
+		called := false
+		tools := AssistantTools(nil, exec, func(_ context.Context, req ApprovalRequest) (bool, error) {
+			called = true
+			gotReq = req
+			return false, nil
+		}, nil)
+		tl := findTool(t, tools, nw.tool)
+		out, err := tl.Run(context.Background(), json.RawMessage(nw.args))
+		if err != nil {
+			t.Fatalf("%s(%s) err = %v", nw.tool, nw.args, err)
+		}
+		if !called {
+			t.Fatalf("%s(%s) did not invoke approve", nw.tool, nw.args)
+		}
+		if gotReq.Destructive {
+			t.Fatalf("%s(%s) expected Destructive=false, got true (%+v)", nw.tool, nw.args, gotReq)
+		}
+		if len(exec.calls) != 0 {
+			t.Fatalf("%s(%s) executed despite denial", nw.tool, nw.args)
+		}
+		if !strings.Contains(out, "declined") {
+			t.Fatalf("%s(%s) unexpected refusal message: %q", nw.tool, nw.args, out)
+		}
+		if nw.wantContain != "" && !strings.Contains(gotReq.Detail, nw.wantContain) {
+			t.Fatalf("%s(%s) approval detail %q missing %q", nw.tool, nw.args, gotReq.Detail, nw.wantContain)
+		}
 	}
 }
 

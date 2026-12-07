@@ -189,6 +189,9 @@ func TestGhostFollowsWaitingTurn(t *testing.T) {
 	}
 	turn.apply(agent.Event{Kind: agent.StepDone, Message: agent.Message{Calls: []agent.ToolCall{{Name: agent.ToolRead}}}})
 	tt.Frame()
+	if len(turn.narratives) != 1 || turn.narratives[0].text != "正在整理结果" {
+		t.Fatalf("tool round discarded pre-tool narrative: %+v", turn.narratives)
+	}
 	if !tt.HasText("正在查找…") {
 		t.Fatal("tool round did not restore ghost")
 	}

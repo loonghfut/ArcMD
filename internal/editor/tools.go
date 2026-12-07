@@ -91,7 +91,6 @@ func (e *Editor) insertItemAfter(prepare func(), item insertion) {
 func (e *Editor) Corner(c *ui.Context) {
 	leaf := e.Engine.LeafAt(e.Caret)
 	ui.Row(c.Key("page-corner")).Gap(2).AlignItems(ui.Center).Children(func() {
-		e.wordButton(c)
 		// The lock and the format menu keep their places in both modes, so
 		// the toolbar never shifts under the pointer: read-only dims the
 		// format menu rather than taking it away.
@@ -783,10 +782,10 @@ func (e *Editor) readingMinutes() int {
 	return minutesFromStats(han, words)
 }
 
-// wordButton is the word count, with the goal and its progress under it
-// when the page has one; its menu sets the goal and says how long the
-// page takes to read.
-func (e *Editor) wordButton(c *ui.Context) {
+// wordCornerBadge renders a quiet word-count pill at the bottom-right corner
+// of the document surface, keeping the goal progress bar and menu accessible
+// without cluttering the top toolbar.
+func (e *Editor) wordCornerBadge(c *ui.Context, rightOffset float32) {
 	t := c.Theme()
 	words, goal := e.wordCount(), e.Doc.Goal
 	count := fmt.Sprintf(i18n.T("%d 字"), words)
@@ -798,18 +797,22 @@ func (e *Editor) wordButton(c *ui.Context) {
 		count = fmt.Sprintf(i18n.T("已选 %d / %d 字"), countWords(text), words)
 	}
 	reached := goal > 0 && words >= goal
-	b := ui.ButtonBase(c.Key("word-count")).Height(30).PaddingX(6).Radius(7).Label(count).
+	b := ui.ButtonBase(c.Key("word-count")).Absolute().Right(14 + rightOffset).Bottom(10).
+		Height(24).PaddingX(8).Radius(6).Center().Label(count).
 		Tooltip(i18n.T("字数（中文按字、英文按词）· 点击设置字数目标")).KeepFocus().Cursor(ui.CursorPointer)
 	if b.Hovered() {
 		b.Background(t.Text.Alpha(.06))
 	}
 	b.Children(func() {
-		ui.Column(c).Gap(3).AlignItems(ui.Center).Children(func() {
-			color := t.TextMuted
+		ui.Column(c).Gap(2).AlignItems(ui.Center).Children(func() {
+			color := t.TextMuted.Alpha(0.78)
+			if b.Hovered() {
+				color = t.TextMuted
+			}
 			if reached {
 				color = t.Accent
 			}
-			ui.Text(c, count).FontSize(12).TextColor(color).NoWrap()
+			ui.Text(c, count).FontSize(11.5).TextColor(color).NoWrap()
 			if goal > 0 {
 				// A thin bar under the count fills toward the goal.
 				const w = 44
@@ -852,7 +855,7 @@ func (e *Editor) wordButton(c *ui.Context) {
 				e.Engine.SetGoal(0)
 			}
 		})
-	}, GlassPopoverMenuButtonOptions(c.Theme(), e.page, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd}))
+	}, GlassPopoverMenuButtonOptions(c.Theme(), e.page, ui.PopoverMenuButtonOptions{At: ui.AnchorTopEnd, Self: ui.AnchorBottomEnd}))
 	if e.goalEditing {
 		e.goalPopover(c, b)
 	}
@@ -861,13 +864,17 @@ func (e *Editor) wordButton(c *ui.Context) {
 // SetGoal sets the page's word goal, 0 for none.
 func (e *Editor) SetGoal(words int) { e.Engine.SetGoal(words) }
 
-// goalPopover takes a goal of the writer's own below the count: Enter
+// goalPopover takes a goal of the writer's own near the count: Enter
 // sets it, Escape or a press outside puts it away.
 func (e *Editor) goalPopover(c *ui.Context, anchor ui.Element) {
 	r := anchor.Bounds()
-	windowW, _ := c.Size()
+	windowW, windowH := c.Size()
 	ui.Overlay(c, func() {
-		panel := ui.Column(c.Key("goal-popover")).Absolute().Left(max(8, min(r.X+r.W-220, windowW-228))).Top(r.Y + r.H + 6).Width(220).Padding(12).Gap(8)
+		top := r.Y + r.H + 6
+		if windowH > 0 && top+116 > windowH-8 {
+			top = max(8, r.Y-116)
+		}
+		panel := ui.Column(c.Key("goal-popover")).Absolute().Left(max(8, min(r.X+r.W-220, windowW-228))).Top(top).Width(220).Padding(12).Gap(8)
 		e.popover(c, panel).Children(func() {
 			ui.Text(c, i18n.T("字数目标")).FontSize(12).TextColor(e.page.Caption)
 			in := e.textInput(c.Key("goal-input"), &e.goalText).Placeholder(i18n.T("例如 1500")).AutoFocus().Label(i18n.T("字数目标"))

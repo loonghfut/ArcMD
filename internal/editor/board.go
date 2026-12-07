@@ -846,6 +846,38 @@ func (b *Board) applyStyleToSelection(fn func(el *whiteboard.Element)) {
 	b.bump(true)
 }
 
+type fitSceneCacheEntry struct {
+	mu        sync.Mutex
+	pathCache map[string]cachedBoardElem
+	textCache map[string]*ui.TextLayout
+}
+
+var fitSceneCache = struct {
+	mu      sync.Mutex
+	entries map[*whiteboard.Scene]*fitSceneCacheEntry
+}{
+	entries: map[*whiteboard.Scene]*fitSceneCacheEntry{},
+}
+
+func borrowFitSceneEntry(scene *whiteboard.Scene) *fitSceneCacheEntry {
+	fitSceneCache.mu.Lock()
+	defer fitSceneCache.mu.Unlock()
+	if len(fitSceneCache.entries) >= 32 {
+		if _, exists := fitSceneCache.entries[scene]; !exists {
+			fitSceneCache.entries = map[*whiteboard.Scene]*fitSceneCacheEntry{}
+		}
+	}
+	entry := fitSceneCache.entries[scene]
+	if entry == nil {
+		entry = &fitSceneCacheEntry{
+			pathCache: map[string]cachedBoardElem{},
+			textCache: map[string]*ui.TextLayout{},
+		}
+		fitSceneCache.entries[scene] = entry
+	}
+	return entry
+}
+
 // PaintSceneFit draws scene scaled and centered inside rect without editing chrome.
 func PaintSceneFit(p *ui.Painter, rect ui.Rect, scene *whiteboard.Scene, wb WhiteboardStyle, t *ui.Theme, pad float32) (scale, ox, oy float32) {
 	if scene == nil || rect.W <= 0 || rect.H <= 0 {
@@ -862,17 +894,24 @@ func PaintSceneFit(p *ui.Painter, rect ui.Rect, scene *whiteboard.Scene, wb Whit
 	ox = (rect.W-bounds.W*scale)/2 - bounds.X*scale
 	oy = (rect.H-bounds.H*scale)/2 - bounds.Y*scale
 
+	entry := borrowFitSceneEntry(scene)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if len(entry.pathCache) > len(scene.Elements)*2+64 {
+		entry.pathCache = map[string]cachedBoardElem{}
+	}
 	tmp := Board{
 		Scene:     scene,
 		Zoom:      scale,
 		PanX:      ox,
 		PanY:      oy,
-		pathCache: map[string]cachedBoardElem{},
-		textCache: map[string]*ui.TextLayout{},
+		pathCache: entry.pathCache,
+		textCache: entry.textCache,
 	}
 	p.Clip(rect, 0, func() {
 		tmp.paintSceneContent(p, rect, wb, t, false)
 	})
+	entry.textCache = tmp.textCache
 	return scale, ox, oy
 }
 

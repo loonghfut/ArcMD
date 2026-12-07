@@ -20,14 +20,17 @@ func TestPageWidthButtonAndModes(t *testing.T) {
 	stdBody := a.doc.ed.BodyWidth()
 	stdPad := a.doc.ed.Padding()
 
-	// Top-right button opens the Feishu-style page width popover menu.
-	if err := tt.Click("页面宽度"); err != nil {
+	// Main toolbar omits duplicate page width button; "更多" menu holds the segmented width control.
+	if _, ok := tt.Find("页面宽度"); ok {
+		t.Fatalf("unexpected duplicate page width button in main toolbar")
+	}
+	if err := tt.Click("更多"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	for _, item := range []string{"窄", "标准", "较宽", "全宽"} {
 		if !tt.HasText(item) {
-			t.Fatalf("page width menu missing %q: %q", item, tt.Texts())
+			t.Fatalf("more menu missing %q: %q", item, tt.Texts())
 		}
 	}
 
@@ -44,11 +47,7 @@ func TestPageWidthButtonAndModes(t *testing.T) {
 		t.Fatalf("wide body %v should exceed standard %v", wideBody, stdBody)
 	}
 
-	// Pick 全宽 (full viewport width).
-	if err := tt.Click("页面宽度"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	// Pick 全宽 (full viewport width; segmented control keeps menu open).
 	if err := tt.Click("全宽"); err != nil {
 		t.Fatal(err)
 	}
@@ -72,10 +71,6 @@ func TestPageWidthButtonAndModes(t *testing.T) {
 	}
 
 	// Pick 窄 (narrow, 680).
-	if err := tt.Click("页面宽度"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
 	if err := tt.Click("窄"); err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +79,8 @@ func TestPageWidthButtonAndModes(t *testing.T) {
 	if narrowBody >= stdBody || a.doc.ed.Padding() <= stdPad {
 		t.Fatalf("narrow body=%v pad=%v should be narrower than standard body=%v pad=%v", narrowBody, a.doc.ed.Padding(), stdBody, stdPad)
 	}
+	tt.CloseMenu()
+	tt.Frame()
 }
 
 func TestPageWidthShortcutRestoresPrevious(t *testing.T) {
@@ -135,12 +132,8 @@ func TestPageWidthMoreMenuSettingsPaletteAndFocus(t *testing.T) {
 	tt.SetSize(1500, 860)
 	settle(tt)
 
-	// More menu submenu works on Markdown docs.
+	// More menu segmented control works on Markdown docs.
 	if err := tt.Click("更多"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("页面宽度"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -314,7 +307,7 @@ func TestPageWidthSnapshot(t *testing.T) {
 			tt.CloseMenu()
 			settle(tt)
 			if tc.menu {
-				if err := tt.Click("页面宽度"); err != nil {
+				if err := tt.Click("更多"); err != nil {
 					t.Fatal(err)
 				}
 				tt.Frame()

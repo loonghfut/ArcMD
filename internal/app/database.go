@@ -1202,6 +1202,7 @@ func (a *App) databasePeekContent(c *ui.Context, dbDoc *document, width float32)
 		edOpts.Minimap = false
 		edOpts.FullWidth = true
 		edOpts.HideFrontmatter = true
+		edOpts.ShowWordBadge = false
 		edOpts.Column = max(float32(220), width-36)
 		ui.Column(c.Key("peek-body")).Grow(1).MinWidth(0).MinHeight(0).Clip().Children(func() {
 			editor.View(c.Key(pd.viewKey()+":peek"), pd.ed, edOpts)

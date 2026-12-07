@@ -722,26 +722,58 @@ func TestBookCornerVerticalAlignment(t *testing.T) {
 	a.open("guide.epub")
 	settle(tt)
 
+	countText := func(needle string) int {
+		n := 0
+		for _, txt := range tt.Texts() {
+			if txt == needle {
+				n++
+			}
+		}
+		return n
+	}
+
 	badgeRect, ok := tt.Find("第 1 / 3 章")
 	if !ok {
-		t.Fatalf("missing EPUB chapter badge in toolbar; texts=%q", tt.Texts())
+		t.Fatalf("missing EPUB chapter badge in floating island; texts=%q", tt.Texts())
+	}
+	if n := countText("第 1 / 3 章"); n != 1 {
+		t.Fatalf("expected '第 1 / 3 章' to appear exactly once, got %d; texts=%q", n, tt.Texts())
 	}
 	outlineBtn, ok := tt.Access("目录")
 	if !ok {
-		t.Fatal("missing EPUB outline toolbar button")
+		t.Fatal("missing EPUB outline island button")
+	}
+	findBtn, ok := tt.Access("在文档中查找")
+	if !ok {
+		t.Fatal("missing EPUB find island button")
 	}
 	addrBox, ok := tt.Access("文档路径")
 	if !ok {
 		t.Fatal("missing address bar")
 	}
+	if outlineBtn.Bounds.Y <= addrBox.Bounds.Y+addrBox.Bounds.H {
+		t.Fatalf("EPUB outline button (%+v) should live in floating island below toolbar (%+v)", outlineBtn.Bounds, addrBox.Bounds)
+	}
 
 	badgeMid := badgeRect.Y + badgeRect.H/2
 	btnMid := outlineBtn.Bounds.Y + outlineBtn.Bounds.H/2
-	addrMid := addrBox.Bounds.Y + addrBox.Bounds.H/2
+	findMid := findBtn.Bounds.Y + findBtn.Bounds.H/2
 	if math.Abs(float64(badgeMid-btnMid)) > 2 {
 		t.Fatalf("EPUB chapter badge vertical midpoint %.2f differs from outline button %.2f (badge=%+v, btn=%+v)", badgeMid, btnMid, badgeRect, outlineBtn.Bounds)
 	}
-	if math.Abs(float64(badgeMid-addrMid)) > 2 {
-		t.Fatalf("EPUB chapter badge vertical midpoint %.2f differs from address bar %.2f (badge=%+v, addr=%+v)", badgeMid, addrMid, badgeRect, addrBox.Bounds)
+	if math.Abs(float64(badgeMid-findMid)) > 2 {
+		t.Fatalf("EPUB chapter badge vertical midpoint %.2f differs from find button %.2f (badge=%+v, find=%+v)", badgeMid, findMid, badgeRect, findBtn.Bounds)
+	}
+
+	// Opening the TOC sidebar must not duplicate the chapter counter in the sidebar footer.
+	if err := tt.Click("目录"); err != nil {
+		t.Fatalf("click island TOC button: %v", err)
+	}
+	tt.Frame()
+	if !a.doc.book.SidebarOpen {
+		t.Fatal("expected EPUB TOC sidebar to open from floating island button")
+	}
+	if n := countText("第 1 / 3 章"); n != 1 {
+		t.Fatalf("expected '第 1 / 3 章' to appear once even with TOC open, got %d; texts=%q", n, tt.Texts())
 	}
 }

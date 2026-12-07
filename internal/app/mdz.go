@@ -614,6 +614,7 @@ func (a *App) mdzEditorOptions(c *ui.Context, width float32, focus, showRail boo
 	opts.CropImage = nil
 	opts.PickCover = nil
 	opts.Footer = nil
+	opts.ShowWordBadge = false
 	opts.Bookmarks = nil
 	opts.ToggleBookmark = nil
 	opts.LabelBookmark = nil

@@ -1385,7 +1385,8 @@ func (v *PDFViewer) floatingIslandView(c *ui.Context, t *ui.Theme, pg Page, wb W
 
 		island.Children(func() {
 			if !opts.Compact {
-				sideBtn := pdfIconBtnActive(c, "pdf-btn-side", iconOutline, i18n.T("缩略图与目录 (⇧⌘O)"), false, v.SidebarOpen, pg, t)
+				sideBtn := pdfIconBtnActive(c, "pdf-btn-side", iconOutline, i18n.T("缩略图与目录 (⇧⌘O)"), false, v.SidebarOpen, pg, t).
+					Label(i18n.T("缩略图与目录"))
 				if sideBtn.Clicked() {
 					v.ToggleOutline()
 				}
@@ -1502,7 +1503,8 @@ func (v *PDFViewer) floatingIslandView(c *ui.Context, t *ui.Theme, pg Page, wb W
 				}
 			}
 
-			findBtn := pdfIconBtnActive(c, "pdf-btn-find", iconSearchPDF, i18n.T("在 PDF 中查找 (⌘F)"), false, v.FindOpen, pg, t)
+			findBtn := pdfIconBtnActive(c, "pdf-btn-find", iconSearchPDF, i18n.T("在 PDF 中查找 (⌘F)"), false, v.FindOpen, pg, t).
+				Label(i18n.T("在 PDF 中查找"))
 			if findBtn.Clicked() {
 				if v.FindOpen {
 					v.FindOpen = false
@@ -1558,7 +1560,7 @@ func pdfIconBtn(c *ui.Context, key string, icon *ui.SVG, tip string, disabled bo
 }
 
 func pdfIconBtnActive(c *ui.Context, key string, icon *ui.SVG, tip string, disabled, active bool, pg Page, t *ui.Theme) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).Size(28, 28).Radius(7).Center().Tooltip(tip)
+	btn := ui.ButtonBase(c.Key(key)).Size(28, 28).Radius(7).Center().Label(tip).Tooltip(tip)
 	if disabled {
 		btn.Disabled(true)
 	} else {

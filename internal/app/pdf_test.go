@@ -132,8 +132,8 @@ func TestStandalonePDFOpenSearchAndQA(t *testing.T) {
 	if a.doc == nil || !a.doc.isPDF() || a.doc.rel != "系统架构蓝皮书.pdf" {
 		t.Fatalf("expected standalone PDF open, got %+v", a.doc)
 	}
-	if !tt.HasText("共 3 页") || !tt.HasText("1 / 3") {
-		t.Fatalf("expected PDF page indicators '共 3 页' and '1 / 3', got %v", tt.Texts())
+	if tt.HasText("共 3 页") || !tt.HasText("1 / 3") {
+		t.Fatalf("expected PDF floating island indicator '1 / 3' without duplicate toolbar '共 3 页', got %v", tt.Texts())
 	}
 
 	// Read-only guarantee: advancing past autosave never marks dirty or writes history.
@@ -424,26 +424,36 @@ func TestPDFCornerVerticalAlignment(t *testing.T) {
 	a.open("sample.pdf")
 	settle(tt)
 
-	badgeRect, ok := tt.Find("共 3 页")
+	if tt.HasText("共 3 页") {
+		t.Fatalf("unexpected duplicate '共 3 页' in toolbar; texts=%q", tt.Texts())
+	}
+	badgeRect, ok := tt.Find("1 / 3")
 	if !ok {
-		t.Fatalf("missing PDF page badge in toolbar; texts=%q", tt.Texts())
+		t.Fatalf("missing PDF page badge in floating island; texts=%q", tt.Texts())
 	}
 	outlineBtn, ok := tt.Access("缩略图与目录")
 	if !ok {
-		t.Fatal("missing PDF outline toolbar button")
+		t.Fatal("missing PDF outline island button")
+	}
+	findBtn, ok := tt.Access("在 PDF 中查找")
+	if !ok {
+		t.Fatal("missing PDF find island button")
 	}
 	addrBox, ok := tt.Access("文档路径")
 	if !ok {
 		t.Fatal("missing address bar")
 	}
+	if outlineBtn.Bounds.Y <= addrBox.Bounds.Y+addrBox.Bounds.H {
+		t.Fatalf("PDF outline button (%+v) should live in floating island below toolbar (%+v)", outlineBtn.Bounds, addrBox.Bounds)
+	}
 
 	badgeMid := badgeRect.Y + badgeRect.H/2
 	btnMid := outlineBtn.Bounds.Y + outlineBtn.Bounds.H/2
-	addrMid := addrBox.Bounds.Y + addrBox.Bounds.H/2
+	findMid := findBtn.Bounds.Y + findBtn.Bounds.H/2
 	if math.Abs(float64(badgeMid-btnMid)) > 2 {
 		t.Fatalf("PDF page badge vertical midpoint %.2f differs from outline button %.2f (badge=%+v, btn=%+v)", badgeMid, btnMid, badgeRect, outlineBtn.Bounds)
 	}
-	if math.Abs(float64(badgeMid-addrMid)) > 2 {
-		t.Fatalf("PDF page badge vertical midpoint %.2f differs from address bar %.2f (badge=%+v, addr=%+v)", badgeMid, addrMid, badgeRect, addrBox.Bounds)
+	if math.Abs(float64(badgeMid-findMid)) > 2 {
+		t.Fatalf("PDF page badge vertical midpoint %.2f differs from find button %.2f (badge=%+v, find=%+v)", badgeMid, findMid, badgeRect, findBtn.Bounds)
 	}
 }

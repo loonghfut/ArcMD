@@ -86,7 +86,7 @@ func TestGlassMenuTitleBarHoverAndSubmenus(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	settle(tt)
 
-	// 2. Word-count dropdown in titlebar: hover opens "字数目标" submenu.
+	// 2. Word-count badge at bottom-right corner: click opens "字数目标" submenu.
 	var wordLabel string
 	for _, txt := range tt.Texts() {
 		if strings.HasSuffix(txt, " 字") {
@@ -96,6 +96,9 @@ func TestGlassMenuTitleBarHoverAndSubmenus(t *testing.T) {
 	}
 	if wordLabel == "" {
 		t.Fatalf("missing word-count button; texts=%q", tt.Texts())
+	}
+	if wr, ok := tt.Find(wordLabel); !ok || wr.Y <= 46 {
+		t.Fatalf("word-count badge should sit in the lower-right page corner rather than top toolbar, got %+v", wr)
 	}
 	if err := tt.Click(wordLabel); err != nil {
 		t.Fatalf("click word-count %q: %v", wordLabel, err)

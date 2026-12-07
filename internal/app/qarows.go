@@ -12,6 +12,7 @@ type qaRowKind uint8
 const (
 	qaEmptyRow qaRowKind = iota
 	qaQuestionRow
+	qaNarrativeRow
 	qaStepsRow
 	qaApprovalRow
 	qaAnswerRow
@@ -35,6 +36,8 @@ func (r qaRow) gap() float32 {
 			return 0
 		}
 		return 7
+	case qaNarrativeRow:
+		return 6
 	case qaApprovalRow, qaActionsRow, qaSourcesRow:
 		return 10
 	default:
@@ -95,6 +98,7 @@ type qaRowsState struct {
 	epoch                             uint64
 	answer                            string
 	running                           bool
+	narratives                        int
 	steps, approval, actions          bool
 	approvalResolved, approvalAllowed bool
 	actionCount, undoneCount          int
@@ -123,6 +127,7 @@ func (t *qaTurn) rowsState() qaRowsState {
 		epoch:            t.epoch,
 		answer:           t.displayAnswer(),
 		running:          active,
+		narratives:       len(t.narratives),
 		steps:            hasSteps,
 		approval:         hasApproval,
 		actions:          len(t.actions) > 0,
@@ -181,6 +186,11 @@ func (s *qaSession) visibleRowsWith(fs func() *spacefs.FS) []qaRow {
 			turn.view.enrich(getFS())
 		}
 		s.rows = append(s.rows, qaRow{turn: turn, kind: qaQuestionRow})
+		for i, n := range turn.narratives {
+			if n.stepIndex == 0 {
+				s.rows = append(s.rows, qaRow{turn: turn, kind: qaNarrativeRow, index: i})
+			}
+		}
 		// While waiting before any tool starts, show the standalone Ghost status
 		// card. Once tool calls arrive, the exploration card integrates the Ghost
 		// and live step status into a single unified card.
@@ -190,6 +200,11 @@ func (s *qaSession) visibleRowsWith(fs func() *spacefs.FS) []qaRow {
 		}
 		if len(turn.steps) > 0 {
 			s.rows = append(s.rows, qaRow{turn: turn, kind: qaStepsRow})
+		}
+		for i, n := range turn.narratives {
+			if n.stepIndex > 0 {
+				s.rows = append(s.rows, qaRow{turn: turn, kind: qaNarrativeRow, index: i})
+			}
 		}
 		if turn.pendingApproval != nil {
 			s.rows = append(s.rows, qaRow{turn: turn, kind: qaApprovalRow})

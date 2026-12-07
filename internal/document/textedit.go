@@ -118,7 +118,7 @@ func (e *Engine) replaceTextWithOptions(a, z int, text string, committed, allowA
 	}
 	a = first.Start + Len(before[:ByteOffset(before, a-first.Start)])
 	z = first.Start + Len(before[:ByteOffset(before, z-first.Start)])
-	style := e.CurrentStyle()
+	style := e.currentStyleIn(first, a, z)
 	style.NoMath = false
 	runs := Compact(append(append(SliceRuns(b.Runs, 0, a-first.Start), Run{Text: text, Style: style}), SliceRuns(b.Runs, z-first.Start, first.End-first.Start)...))
 	// Short Markdown prefixes at the start of a block still take the structural transaction path.
@@ -255,7 +255,7 @@ func (e *Engine) CommitLeaf(s LeafState, a, z int, text string) bool {
 			}
 		}
 	}
-	style := e.CurrentStyle()
+	style := e.currentStyleIn(leaf, a, z)
 	style.NoMath = false
 	runs := Compact(append(append(SliceRuns(b.Runs, 0, a-leaf.Start), Run{Text: text, Style: style}), SliceRuns(b.Runs, z-leaf.Start, leaf.End-leaf.Start)...))
 	nextComments := ShiftComments(b.Comments, a-leaf.Start, z-leaf.Start, Len(text), (leaf.End-leaf.Start)-(z-a)+Len(text))

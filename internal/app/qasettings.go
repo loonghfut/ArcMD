@@ -11,6 +11,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/agentmcp"
 	"github.com/Ciao1019/ArcMD/internal/cliinstall"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -141,6 +142,26 @@ func (a *App) settingsAI(c *ui.Context, pal settingsLook) {
 			ai.Protocol = protocols[at]
 			a.savePrefs()
 		}
+	})
+	sep()
+	writePolicy := ai.EffectiveWritePolicy()
+	policyLabel := i18n.T("写入前询问")
+	policyNote := i18n.T("修改、新建、整理或向文章插入内容前先弹出确认卡，避免助手擅自改动文档")
+	if writePolicy == prefs.AIWriteAuto {
+		policyLabel = i18n.T("自动写入（仅危险操作确认）")
+		policyNote = i18n.T("常规写入自动执行；覆盖已有文件、全量替换正文、删除与恢复历史仍需确认")
+	}
+	row("write-policy", i18n.T("文档写入权限"), policyNote, func() {
+		a.settingsMenuBtn(c, pal, "policy", policyLabel, func(m *ui.Menu) {
+			if menuChoiceItem(m, i18n.T("写入前询问"), writePolicy == prefs.AIWriteAsk).Chosen() {
+				ai.WritePolicy = prefs.AIWriteAsk
+				a.savePrefs()
+			}
+			if menuChoiceItem(m, i18n.T("自动写入（仅危险操作确认）"), writePolicy == prefs.AIWriteAuto).Chosen() {
+				ai.WritePolicy = prefs.AIWriteAuto
+				a.savePrefs()
+			}
+		})
 	})
 
 	if err := a.qa.modelsErr; err != nil {

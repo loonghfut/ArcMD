@@ -306,17 +306,8 @@ func (a *App) documentCornerWidth(c *ui.Context, d *document, cardWidth float32)
 		if a.showPageZoomButton(d) {
 			a.pageZoomButton(c, d)
 		}
-		a.pageWidthButton(c, d)
-		b := iconButton(c, "document-map", iconListTree, i18n.T("思维导图"), a.withKey(i18n.T("思维导图"), "mindmap"), false)
-		if d.mindMap != nil {
-			if !a.inWindow(d) && a.split == nil {
-				b.Background(glass(c.Theme()))
-			} else {
-				b.Background(c.Theme().Accent.Alpha(.14))
-			}
-		}
-		if b.Clicked() {
-			a.toggleDocumentMap(d)
+		if a.inWindow(d) {
+			a.pageWidthButton(c, d)
 		}
 		a.customToolbarCorner(c, d, cardWidth)
 		d.ed.Corner(c)

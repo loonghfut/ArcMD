@@ -226,37 +226,7 @@ func (a *App) pdfOptionsFor(c *ui.Context, d *document) editor.PDFOptions {
 	}
 }
 
-func (a *App) pdfCorner(c *ui.Context, d *document) {
-	if d == nil || !d.isPDF() || d.pdf == nil {
-		return
-	}
-	t := c.Theme()
-	ui.Row(c.Key("pdf-corner")).Gap(2).AlignItems(ui.Center).Children(func() {
-		if cnt := d.pdf.PageCount(); cnt > 0 {
-			ui.Row(c.Key("pdf-pages")).Height(28).PaddingX(8).Radius(7).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf(i18n.T("共 %d 页"), cnt)).FontSize(12.5).TextColor(t.TextMuted).NoWrap()
-			})
-		}
-		side := iconButton(c, "pdf-outline", iconSidebar, i18n.T("缩略图与目录"), a.withKey(i18n.T("缩略图与目录"), "outline"), d.pdf.PageCount() == 0)
-		if d.pdf.SidebarOpen {
-			side.Background(glass(t))
-		}
-		if side.Clicked() {
-			d.pdf.ToggleOutline()
-		}
-		find := iconButton(c, "pdf-find", iconSearch, i18n.T("在 PDF 中查找"), i18n.T("在 PDF 中查找")+"  ⌘F", d.pdf.PageCount() == 0)
-		if d.pdf.FindOpen {
-			find.Background(glass(t))
-		}
-		if find.Clicked() {
-			if d.pdf.FindOpen {
-				d.pdf.FindOpen = false
-			} else {
-				d.pdf.OpenFind()
-			}
-		}
-	})
-}
+func (a *App) pdfCorner(c *ui.Context, d *document) {}
 
 func (a *App) loadPDFFor(d *document, rawURL string) (*pdfdoc.Document, uint64, error) {
 	cleanURL, _ := editor.ParsePDFURLPage(rawURL)

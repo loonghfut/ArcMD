@@ -14,6 +14,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,40 @@ type ToolCall struct {
 	Args string
 }
 
+// ChatReplay holds provider-specific opaque fields from a Chat Completions
+// assistant reply (such as Gemini's extra_content.google.thought_signature or
+// OpenRouter's reasoning_details) that the same endpoint requires back on
+// subsequent turns.
+type ChatReplay struct {
+	Base             string            `json:"base,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	ExtraContent     json.RawMessage   `json:"extraContent,omitempty"`
+	CallExtras       []json.RawMessage `json:"callExtras,omitempty"`
+	ReasoningDetails []json.RawMessage `json:"reasoningDetails,omitempty"`
+}
+
+// Image is a binary image attached to a user or tool message.
+type Image struct {
+	MIMEType string
+	Data     []byte
+	Label    string
+}
+
+// DataURL encodes the image as a base64 data URI for model APIs.
+func (img Image) DataURL() string {
+	mime := strings.TrimSpace(img.MIMEType)
+	if mime == "" {
+		mime = "image/png"
+	}
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(img.Data)
+}
+
+// ToolResult is the output of a tool that may include images alongside text.
+type ToolResult struct {
+	Text   string
+	Images []Image
+}
+
 // Message is one turn of a conversation, in no provider's format.
 type Message struct {
 	Role Role
@@ -49,6 +84,12 @@ type Message struct {
 	Reasoning string
 	// responses retains ordered wire items for stateless Responses tool loops.
 	responses *responseReplay
+	// ChatReplay retains provider-specific Chat Completions metadata (e.g.
+	// thought_signature, reasoning_details) to echo back to the same endpoint.
+	ChatReplay *ChatReplay `json:"chatReplay,omitempty"`
+	// Images are optional multimodal images attached to a User or ToolRole
+	// message. Omitted from disk persistence so stored sessions stay compact.
+	Images []Image `json:"-"`
 	// Calls are an assistant message's tool calls.
 	Calls []ToolCall
 	// CallID is the call a tool message answers.
@@ -99,6 +140,9 @@ type Provider interface {
 type Tool struct {
 	Spec ToolSpec
 	Run  func(ctx context.Context, args json.RawMessage) (string, error)
+	// RunResult, when set, is preferred over Run so a tool can return images
+	// alongside its text output.
+	RunResult func(ctx context.Context, args json.RawMessage) (ToolResult, error)
 }
 
 // EventKind is what happened during a run.
@@ -136,6 +180,9 @@ const (
 	// Chinese, within every current model's window.
 	DefaultContextChars = 120_000
 	maxToolResult       = 30_000
+	maxToolResultImages = 4
+	imageBudgetChars    = 2_000
+	maxHistoryImages    = 6
 )
 
 // Agent runs a conversation's next turn.
@@ -206,9 +253,9 @@ func (a *Agent) Run(ctx context.Context, history []Message, emit func(Event)) ([
 				defer wg.Done()
 				send(Event{Kind: ToolStart, Call: call})
 				out, err := runTool(ctx, byName, call)
-				res := Message{Role: ToolRole, CallID: call.ID, Text: out}
+				res := Message{Role: ToolRole, CallID: call.ID, Text: out.Text, Images: out.Images}
 				if err != nil {
-					res.Text, res.IsError = "Error: "+err.Error(), true
+					res.Text, res.IsError, res.Images = "Error: "+err.Error(), true, nil
 				}
 				results[i] = res
 				send(Event{Kind: ToolDone, Call: call, Result: res.Text, IsError: res.IsError})
@@ -222,26 +269,45 @@ func (a *Agent) Run(ctx context.Context, history []Message, emit func(Event)) ([
 	}
 }
 
-func runTool(ctx context.Context, tools map[string]Tool, call ToolCall) (string, error) {
+func runTool(ctx context.Context, tools map[string]Tool, call ToolCall) (ToolResult, error) {
 	t, ok := tools[call.Name]
 	if !ok {
-		return "", fmt.Errorf("there is no tool named %q", call.Name)
+		return ToolResult{}, fmt.Errorf("there is no tool named %q", call.Name)
 	}
 	args := json.RawMessage(strings.TrimSpace(call.Args))
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
 	if !json.Valid(args) {
-		return "", fmt.Errorf("the arguments are not valid JSON: %s", call.Args)
+		return ToolResult{}, fmt.Errorf("the arguments are not valid JSON: %s", call.Args)
 	}
-	out, err := t.Run(ctx, args)
+	var res ToolResult
+	var err error
+	if t.RunResult != nil {
+		res, err = t.RunResult(ctx, args)
+	} else {
+		res.Text, err = t.Run(ctx, args)
+	}
 	if err != nil {
-		return "", err
+		return ToolResult{}, err
 	}
-	if len(out) > maxToolResult {
-		out = truncateUTF8(out, maxToolResult) + "\n(result cut; ask for less)"
+	if len(res.Text) > maxToolResult {
+		res.Text = truncateUTF8(res.Text, maxToolResult) + "\n(result cut; ask for less)"
 	}
-	return out, nil
+	if len(res.Images) > 0 {
+		kept := make([]Image, 0, min(len(res.Images), maxToolResultImages))
+		for _, img := range res.Images {
+			if len(img.Data) == 0 {
+				continue
+			}
+			kept = append(kept, img)
+			if len(kept) >= maxToolResultImages {
+				break
+			}
+		}
+		res.Images = kept
+	}
+	return res, nil
 }
 
 func truncateUTF8(s string, maxBytes int) string {
@@ -315,6 +381,10 @@ func (a *Agent) fit(msgs []Message) []Message {
 		if chat != nil && chat.ReplayReasoning {
 			size += len(m.Reasoning)
 		}
+		if m.ChatReplay.matches(chat) {
+			size += m.ChatReplay.byteSize()
+		}
+		size += len(m.Images) * imageBudgetChars
 		for _, call := range m.Calls {
 			size += len(call.Args) + len(call.Name) + len(call.ID)
 		}
@@ -347,6 +417,33 @@ func (a *Agent) fit(msgs []Message) []Message {
 			m.responses = nil
 			size += plainSize(*m)
 		}
+	}
+	histImages := 0
+	for i := 0; i < protected; i++ {
+		histImages += len(msgs[i].Images)
+	}
+	for i := 0; i < protected && histImages > maxHistoryImages; i++ {
+		if len(msgs[i].Images) == 0 {
+			continue
+		}
+		drop := min(len(msgs[i].Images), histImages-maxHistoryImages)
+		msgs[i].Images = msgs[i].Images[drop:]
+		if len(msgs[i].Images) == 0 {
+			msgs[i].Images = nil
+		}
+		histImages -= drop
+		if !msgs[i].responses.matches(responses) {
+			size -= drop * imageBudgetChars
+		}
+	}
+	for i := 0; i < protected && size > budget; i++ {
+		if len(msgs[i].Images) == 0 {
+			continue
+		}
+		if !msgs[i].responses.matches(responses) {
+			size -= len(msgs[i].Images) * imageBudgetChars
+		}
+		msgs[i].Images = nil
 	}
 	for i := 0; i < protected && size > budget; i++ {
 		if msgs[i].Role == ToolRole && len(msgs[i].Text) > len(omitted) {

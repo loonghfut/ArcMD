@@ -529,6 +529,7 @@ func (a *App) sourcePreviewOptions(c *ui.Context, d *document, width float32) ed
 	opts.Footer = nil
 	opts.Typewriter = false
 	opts.DisableFind = true
+	opts.ShowWordBadge = false
 	opts.HideReadOnlyNotice = true
 	opts.Bookmarks = nil
 	opts.ToggleBookmark = nil

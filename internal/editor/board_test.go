@@ -1734,3 +1734,30 @@ func TestBoardGridModePersistence(t *testing.T) {
 		t.Fatal("expected ReplaceScene to sync ShowGrid=true")
 	}
 }
+
+func TestPaintSceneFitCacheReuse(t *testing.T) {
+	scene := whiteboard.StarterScene()
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Size(240, 140).Draw(func(p *ui.Painter, r ui.Rect) {
+			PaintSceneFit(p, r, scene, WhiteboardStyle{}, c.Theme(), 6)
+		})
+	}, 260, 160)
+	tt.Frame()
+
+	entry := borrowFitSceneEntry(scene)
+	entry.mu.Lock()
+	firstPaths := len(entry.pathCache)
+	entry.mu.Unlock()
+	if firstPaths == 0 {
+		t.Fatal("expected PaintSceneFit to populate pathCache")
+	}
+
+	// Second paint on the same scene reuses the cached primitives cleanly.
+	tt.Frame()
+	entry.mu.Lock()
+	secondPaths := len(entry.pathCache)
+	entry.mu.Unlock()
+	if secondPaths != firstPaths {
+		t.Fatalf("expected stable pathCache size (%d vs %d)", firstPaths, secondPaths)
+	}
+}

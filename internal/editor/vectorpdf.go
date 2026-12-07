@@ -593,6 +593,9 @@ func (e *Editor) exportVectorImage(
 	if o.LoadRawImage != nil {
 		raw = o.LoadRawImage(r.leaf.Block.URL)
 	}
+	if raw == nil && f.resource.HasValidSVG() {
+		raw = rasterizeSVGForPDF(f.resource, fb.W, fb.H, t)
+	}
 	if raw == nil && f.resource.Bitmap != nil {
 		iw, ih := f.resource.Bitmap.Size()
 		if iw > 0 && ih > 0 {
@@ -602,9 +605,6 @@ func (e *Editor) exportVectorImage(
 				})
 			}, max(1, int(math.Ceil(float64(fb.W)))), max(1, int(math.Ceil(float64(fb.H)))), 2)
 		}
-	}
-	if raw == nil && f.resource.HasValidSVG() {
-		raw = rasterizeSVGForPDF(f.resource, fb.W, fb.H, t)
 	}
 	if raw != nil {
 		vp.DrawImage(raw, px(fb.X), py(fb.Y), pw(fb.W), ph(fb.H), 8*sc)
@@ -1216,6 +1216,9 @@ func (e *Editor) exportVectorRowText(
 			if o.LoadRawImage != nil {
 				raw = o.LoadRawImage(obj.image.URL)
 			}
+			if raw == nil && obj.imageRes.HasValidSVG() {
+				raw = rasterizeSVGForPDF(obj.imageRes, obj.rect.W, oh, t)
+			}
 			if raw == nil && obj.imageRes.Bitmap != nil {
 				iw, ih := obj.imageRes.Bitmap.Size()
 				if iw > 0 && ih > 0 {
@@ -1225,9 +1228,6 @@ func (e *Editor) exportVectorRowText(
 						})
 					}, max(1, int(math.Ceil(float64(obj.rect.W)))), max(1, int(math.Ceil(float64(oh)))), 2)
 				}
-			}
-			if raw == nil && obj.imageRes.HasValidSVG() {
-				raw = rasterizeSVGForPDF(obj.imageRes, obj.rect.W, oh, t)
 			}
 			if raw != nil {
 				vp.DrawImage(raw, px(ox), py(oy), pw(obj.rect.W), ph(oh), 0)

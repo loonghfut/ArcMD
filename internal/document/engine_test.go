@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -1168,5 +1169,128 @@ func TestOrderedListStartAndNumbering(t *testing.T) {
 	e.SetBlocksKind([]string{bStart.ID}, "bullet", 0)
 	if e.Doc.Blocks[0].Kind != "bullet" || e.Doc.Blocks[0].Start != 0 {
 		t.Fatalf("SetBlocksKind did not clear Start: %+v", e.Doc.Blocks[0])
+	}
+}
+
+func TestCurrentStyleMixedSelectionAndToggleBold(t *testing.T) {
+	// Single-block mixed bold/regular selections (including supplementary-plane emoji).
+	cases := []struct {
+		name string
+		runs []Run
+	}{
+		{
+			name: "bold emoji then plain",
+			runs: []Run{{Text: "🪵", Style: Style{Bold: true}}, {Text: "水阀"}},
+		},
+		{
+			name: "bold emoji space then plain",
+			runs: []Run{{Text: "🪵 ", Style: Style{Bold: true}}, {Text: "水阀"}},
+		},
+		{
+			name: "plain emoji space then bold",
+			runs: []Run{{Text: "🪵 ", Style: Style{Bold: false}}, {Text: "水阀", Style: Style{Bold: true}}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBlock("paragraph", "")
+			b.Runs = slices.Clone(tc.runs)
+			e := blocks(b)
+			end := e.Doc.Leaves()[0].End
+			e.SetSelection(0, end)
+			if e.CurrentStyle().Bold {
+				t.Fatalf("mixed selection reported Bold=true: %+v", e.CurrentStyle())
+			}
+			e.Toggle("bold")
+			if runs := e.Doc.Blocks[0].Runs; len(runs) != 1 || !runs[0].Style.Bold {
+				t.Fatalf("first Toggle(bold) did not bold all runs: %+v", runs)
+			}
+			if !e.CurrentStyle().Bold {
+				t.Fatalf("CurrentStyle().Bold should be true after bolding all runs")
+			}
+			e.Toggle("bold")
+			if runs := e.Doc.Blocks[0].Runs; len(runs) != 1 || runs[0].Style.Bold {
+				t.Fatalf("second Toggle(bold) did not clear bold: %+v", runs)
+			}
+		})
+	}
+
+	// Mixed non-boolean and annotation marks keep only attributes shared across all selected runs.
+	mixed := NewBlock("paragraph", "")
+	mixed.Runs = []Run{
+		{Text: "a", Style: Style{Italic: true, Color: "red", Highlight: "yellow", Link: "https://a.test", Script: "sup", Annotation: "wavy", AnnotationColor: "blue"}},
+		{Text: "b", Style: Style{Italic: true, Color: "red", Highlight: "green", Link: "https://b.test", Script: "sup", Annotation: "wavy", AnnotationColor: "purple"}},
+	}
+	me := blocks(mixed)
+	me.SetSelection(0, 2)
+	got := me.CurrentStyle()
+	want := Style{Italic: true, Color: "red", Script: "sup", Annotation: "wavy"}
+	if got != want {
+		t.Fatalf("mixed non-boolean CurrentStyle() = %+v, want %+v", got, want)
+	}
+
+	// Differing Annotation clears both Annotation and AnnotationColor.
+	diffAnn := NewBlock("paragraph", "")
+	diffAnn.Runs = []Run{
+		{Text: "a", Style: Style{Annotation: "wavy", AnnotationColor: "blue"}},
+		{Text: "b", Style: Style{Annotation: "circle", AnnotationColor: "blue"}},
+	}
+	da := blocks(diffAnn)
+	da.SetSelection(0, 2)
+	if st := da.CurrentStyle(); st != (Style{}) {
+		t.Fatalf("differing annotation CurrentStyle() = %+v, want zero Style", st)
+	}
+
+	// Multi-block selection: bold block + plain block -> Bold=false; first Toggle bolds both, second unbolds both.
+	b0 := NewBlock("paragraph", "first")
+	b0.Runs[0].Style.Bold = true
+	b1 := NewBlock("paragraph", "second")
+	multi := blocks(b0, b1)
+	leaves := multi.Doc.Leaves()
+	multi.SetSelection(leaves[0].Start, leaves[1].End)
+	if multi.CurrentStyle().Bold {
+		t.Fatalf("multi-block mixed selection reported Bold=true")
+	}
+	multi.Toggle("bold")
+	if !multi.Doc.Blocks[0].Runs[0].Style.Bold || !multi.Doc.Blocks[1].Runs[0].Style.Bold {
+		t.Fatalf("first Toggle(bold) on multi-block failed: %+v / %+v", multi.Doc.Blocks[0].Runs, multi.Doc.Blocks[1].Runs)
+	}
+	if !multi.CurrentStyle().Bold {
+		t.Fatalf("multi-block CurrentStyle().Bold = false after bolding both")
+	}
+	multi.Toggle("bold")
+	if multi.Doc.Blocks[0].Runs[0].Style.Bold || multi.Doc.Blocks[1].Runs[0].Style.Bold {
+		t.Fatalf("second Toggle(bold) on multi-block failed: %+v / %+v", multi.Doc.Blocks[0].Runs, multi.Doc.Blocks[1].Runs)
+	}
+
+	// Multi-block selection across an empty middle paragraph skips empty blocks.
+	ba := NewBlock("paragraph", "alpha")
+	ba.Runs[0].Style.Bold = true
+	be := NewBlock("paragraph", "")
+	bz := NewBlock("paragraph", "omega")
+	bz.Runs[0].Style.Bold = true
+	skipEmpty := blocks(ba, be, bz)
+	sLeaves := skipEmpty.Doc.Leaves()
+	skipEmpty.SetSelection(sLeaves[0].Start, sLeaves[2].End)
+	if !skipEmpty.CurrentStyle().Bold {
+		t.Fatalf("bold + empty + bold selection should report Bold=true")
+	}
+	skipEmpty.Toggle("bold")
+	if skipEmpty.Doc.Blocks[0].Runs[0].Style.Bold || skipEmpty.Doc.Blocks[2].Runs[0].Style.Bold {
+		t.Fatalf("Toggle(bold) across empty paragraph did not unbold both: %+v / %+v", skipEmpty.Doc.Blocks[0].Runs, skipEmpty.Doc.Blocks[2].Runs)
+	}
+
+	// Replace over a mixed-style selection retains the start-of-range style consistently across fast and full paths.
+	rbFast := NewBlock("paragraph", "")
+	rbFast.Runs = []Run{{Text: "🪵", Style: Style{Bold: true}}, {Text: "水阀"}}
+	fastEng := blocks(rbFast)
+	fullEng := blocks(rbFast.Clone())
+	end := fastEng.Doc.Leaves()[0].End
+	fastEng.SetSelection(0, end)
+	fullEng.SetSelection(0, end)
+	fastEng.Replace(0, end, "X")
+	fullEng.Edit(func() { fullEng.replace(0, end, "X") })
+	if !reflect.DeepEqual(fastEng.Doc, fullEng.Doc) || !fastEng.Doc.Blocks[0].Runs[0].Style.Bold {
+		t.Fatalf("Replace over mixed selection diverged or lost start style: fast=%+v full=%+v", fastEng.Doc.Blocks[0].Runs, fullEng.Doc.Blocks[0].Runs)
 	}
 }

@@ -1005,6 +1005,7 @@ func BookView(c *ui.Context, v *BookViewer, opts BookOptions) ui.Element {
 		ch := min(max(v.CurrentChapter, 0), v.Doc.ChapterCount()-1)
 		v.CurrentChapter = ch
 
+		showIsland := opts.Compact || v.IsHTML() || (v.IsEPUB() && v.ChapterCount() > 0)
 		var ed *Editor
 		var edKey string
 		if !useNativeWebView {
@@ -1050,7 +1051,6 @@ func BookView(c *ui.Context, v *BookViewer, opts BookOptions) ui.Element {
 						lh = 1.6
 					}
 				}
-				showIsland := opts.Compact || v.IsHTML() || (v.IsEPUB() && v.ChapterCount() > 1)
 				var footerFn func(*ui.Context)
 				if (v.IsEPUB() && v.ChapterCount() > 1 && !v.ShowSource) || showIsland {
 					footerFn = func(fc *ui.Context) {
@@ -1124,7 +1124,7 @@ func BookView(c *ui.Context, v *BookViewer, opts BookOptions) ui.Element {
 				v.findBarView(c, t, pg)
 			}
 
-			if opts.Compact || v.IsHTML() || (v.IsEPUB() && v.ChapterCount() > 1) {
+			if showIsland {
 				v.floatingIslandView(c, t, pg, wb, availW, opts)
 			}
 		})
@@ -1279,15 +1279,6 @@ func (v *BookViewer) sidebarView(c *ui.Context, t *ui.Theme, pg Page) {
 				})
 			})
 		}
-
-		if v.IsEPUB() && v.ChapterCount() > 1 {
-			foot := ui.Row(c.Key("book-side-foot")).Height(34).PaddingX(10).AlignItems(ui.Center).
-				BorderWidth(1, 0, 0, 0).BorderColor(pg.TableLine)
-			foot.Children(func() {
-				ui.Text(c, fmt.Sprintf(i18n.T("第 %d / %d 章"), v.CurrentChapter+1, v.ChapterCount())).
-					FontSize(11.5).TextColor(t.TextMuted).NoWrap()
-			})
-		}
 	})
 }
 
@@ -1424,23 +1415,28 @@ func (v *BookViewer) floatingIslandView(c *ui.Context, t *ui.Theme, pg Page, wb 
 
 		island.Children(func() {
 			if !opts.Compact {
-				sideBtn := pdfIconBtnActive(c, "book-btn-side", iconOutline, i18n.T("目录 (⇧⌘O)"), false, v.SidebarOpen, pg, t)
+				sideBtn := pdfIconBtnActive(c, "book-btn-side", iconOutline, i18n.T("目录 (⇧⌘O)"), false, v.SidebarOpen, pg, t).
+					Label(i18n.T("目录"))
 				if sideBtn.Clicked() {
 					v.ToggleOutline()
 				}
 				pdfIslandDivider(c, pg)
 			}
 
-			if v.IsEPUB() && cnt > 1 {
-				prev := pdfIconBtn(c, "book-btn-prev", iconChevronLeft, i18n.T("上一章 (←)"), v.CurrentChapter <= 0, pg, t)
-				if prev.Clicked() {
-					v.StepChapter(-1)
+			if v.IsEPUB() && cnt > 0 {
+				if cnt > 1 {
+					prev := pdfIconBtn(c, "book-btn-prev", iconChevronLeft, i18n.T("上一章 (←)"), v.CurrentChapter <= 0, pg, t)
+					if prev.Clicked() {
+						v.StepChapter(-1)
+					}
 				}
 				ui.Text(c, fmt.Sprintf(i18n.T("第 %d / %d 章"), v.CurrentChapter+1, cnt)).
 					FontSize(12).FontWeight(550).TextColor(t.Text).PaddingX(6).NoWrap()
-				next := pdfIconBtn(c, "book-btn-next", iconChevronRight, i18n.T("下一章 (→)"), v.CurrentChapter >= cnt-1, pg, t)
-				if next.Clicked() {
-					v.StepChapter(1)
+				if cnt > 1 {
+					next := pdfIconBtn(c, "book-btn-next", iconChevronRight, i18n.T("下一章 (→)"), v.CurrentChapter >= cnt-1, pg, t)
+					if next.Clicked() {
+						v.StepChapter(1)
+					}
 				}
 				pdfIslandDivider(c, pg)
 			}
@@ -1470,7 +1466,8 @@ func (v *BookViewer) floatingIslandView(c *ui.Context, t *ui.Theme, pg Page, wb 
 				}
 			}
 
-			findBtn := pdfIconBtnActive(c, "book-btn-find", iconSearchPDF, i18n.T("在文档中查找 (⌘F)"), false, v.FindOpen, pg, t)
+			findBtn := pdfIconBtnActive(c, "book-btn-find", iconSearchPDF, i18n.T("在文档中查找 (⌘F)"), false, v.FindOpen, pg, t).
+				Label(i18n.T("在文档中查找"))
 			if findBtn.Clicked() {
 				if v.FindOpen {
 					v.closeFind()
