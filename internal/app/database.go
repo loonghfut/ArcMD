@@ -1095,12 +1095,19 @@ func (a *App) databasePeekModal(c *ui.Context) {
 	a.syncPeekBodyEdits(c)
 
 	open := true
+	top, right, bottom, left, availW, _ := safeWindowBox(c)
+	hPad := float32(32)
+	vPad := float32(28)
+	if availW < 460 {
+		hPad, vPad = 12, 16
+	}
+	peekW := min(float32(760), max(float32(260), availW-2*hPad))
 	dt := documentTheme(a.paperDark)
 	modalSpring := ui.Animation{Spring: ui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0.04}}
 	ui.DialogBase(c.Key("db-center-peek"), &open, func(backdrop, panel ui.Element) {
 		styleModalBackdrop(backdrop, c.Theme(), a.look)
-		backdrop.Padding(28, 32)
-		panel.Width(760).MaxWidthPercent(90).HeightPercent(86).MinHeight(360).
+		backdrop.Padding(top+vPad, right+hPad, bottom+vPad, left+hPad)
+		panel.Width(peekW).MaxWidthPercent(94).HeightPercent(86).MinHeight(260).
 			Background(dt.Background).Radius(14).
 			Border(1, dt.Border).
 			Shadow(0, 20, 56, -6, black.Alpha(0.28)).Clip()
@@ -1120,7 +1127,7 @@ func (a *App) databasePeekModal(c *ui.Context) {
 		panel.Children(func() {
 			ui.Themed(c.Key("db-center-peek-theme"), dt).Grow(1).MinWidth(0).MinHeight(0).
 				Background(ui.Transparent).Children(func() {
-				a.databasePeekContent(c, d, 760)
+				a.databasePeekContent(c, d, peekW)
 			})
 		})
 	})

@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"path"
+	"runtime"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ func (a *App) View(c *ui.Context) {
 	a.applyPendingDatabasePeekMode()
 	winW, _ := c.Size()
 	if winW > 0 {
+		a.winW = winW
 		a.narrowTick(winW)
 	}
 	a.splitResizing = false
@@ -82,6 +84,10 @@ func (a *App) View(c *ui.Context) {
 		x := lookOfAt(space.ThemeOf(a.state.Spaces[lo]), base.Dark, sunNow)
 		y := lookOfAt(space.ThemeOf(a.state.Spaces[hi]), base.Dark, sunNow)
 		a.look = mixLooks(x, y, float32(pos-float64(lo)))
+	}
+	if isMobileOS(runtime.GOOS) || a.mobileUI {
+		a.look.Noise = 0
+		a.paperLook.Noise = 0
 	}
 	t := spaceTheme(base, a.look)
 	c.SetTheme(t)
@@ -152,6 +158,7 @@ func (a *App) View(c *ui.Context) {
 			a.importDroppedFiles(sp, "", files)
 		}
 	}
+	mobileDrawer := a.isCompactMobile(winW)
 	var docked float32
 	frame.Children(func() {
 		if a.focus {
@@ -160,50 +167,57 @@ func (a *App) View(c *ui.Context) {
 			return
 		}
 		// The docked sidebar slides as it folds: its column narrows while
-		// what is in it keeps its width, cut by the column.
+		// what is in it keeps its width, cut by the column. On phones the
+		// sidebar and library open in an overlay drawer instead of docking.
 		dock := ui.Column(c.Key("dock")).Shrink(0).Clip()
-		target := float32(sidebarWidth)
-		if a.folded() {
-			target = 0
-		}
-		inner := float32(sidebarWidth)
-		if a.library.open {
-			// The library takes over the sidebar, widened for its rail,
-			// shown even when the sidebar is folded away.
-			inner = a.libraryWidth(winW)
-			target = inner
-		}
-		docked = dock.Animate("width", target, slide)
-		a.dockSliding = docked != target
-		dock.Width(docked).Hidden(docked < 0.5).Children(func() {
-			if docked < 0.5 {
-				return
+		if mobileDrawer {
+			a.dockSliding = false
+			dock.Width(0).Hidden(true)
+		} else {
+			target := float32(sidebarWidth)
+			if a.folded() {
+				target = 0
 			}
+			inner := float32(sidebarWidth)
 			if a.library.open {
-				a.libraryView(c, inner)
-				return
+				// The library takes over the sidebar, widened for its rail,
+				// shown even when the sidebar is folded away.
+				inner = a.libraryWidth(winW)
+				target = inner
 			}
-			side := ui.Column(c.Key("side")).Width(sidebarWidth).Grow(1)
-			// Back from the library, the spaces fade in again, as Arc's.
-			pose := ui.Pose{}
-			if a.library.frames == 0 {
-				pose.Fade = 1
-			}
-			side.AnimatePose(pose, ui.Animation{Duration: librarySlideIn, Ease: ui.EaseOut})
-			if a.library.frames++; a.library.frames == 1 {
-				c.AnimationFrame()
-			}
-			side.Children(func() { a.sidebar(c, false) })
-		})
+			docked = dock.Animate("width", target, slide)
+			a.dockSliding = docked != target
+			dock.Width(docked).Hidden(docked < 0.5).Children(func() {
+				if docked < 0.5 {
+					return
+				}
+				if a.library.open {
+					a.libraryView(c, inner)
+					return
+				}
+				side := ui.Column(c.Key("side")).Width(sidebarWidth).Grow(1)
+				// Back from the library, the spaces fade in again, as Arc's.
+				pose := ui.Pose{}
+				if a.library.frames == 0 {
+					pose.Fade = 1
+				}
+				side.AnimatePose(pose, ui.Animation{Duration: librarySlideIn, Ease: ui.EaseOut})
+				if a.library.frames++; a.library.frames == 1 {
+					c.AnimationFrame()
+				}
+				side.Children(func() { a.sidebar(c, false) })
+			})
+		}
 		a.main(c, docked)
 	})
 	a.mainWindowButtons(c)
-	if a.folded() && docked < 0.5 && !a.library.open && !a.focus {
+	if a.folded() && docked < 0.5 && !a.library.open && !a.focus && !mobileDrawer && !isMobileOS(runtime.GOOS) {
 		a.peekSidebar(c)
 	} else {
 		a.peek = false
 		a.peekLeave = time.Time{}
 	}
+	a.mobileDrawerView(c)
 	a.petView(c)
 	a.dragOverlayView(c)
 	a.fileDropOverlayView(c)
@@ -232,6 +246,7 @@ func (a *App) View(c *ui.Context) {
 	a.unsavedPromptView(c)
 	a.databasePeekModal(c)
 	a.tourView(c)
+	a.handleMobileBack(c)
 	if a.captureSplits() {
 		a.saveState()
 	}
@@ -280,7 +295,9 @@ func (a *App) shortcuts(c *ui.Context) {
 		a.goHistory(-1)
 	case a.pressed(c, "forward"):
 		a.goHistory(1)
-	case a.pressed(c, "prev-space"), c.Shortcut(0, ui.KeyBack):
+	case a.pressed(c, "prev-space"):
+		a.stepSpace(-1)
+	case !isMobileOS(runtime.GOOS) && !a.isCompactMobile(a.winW) && c.Shortcut(0, ui.KeyBack):
 		a.stepSpace(-1)
 	case a.pressed(c, "next-space"), c.Shortcut(0, ui.KeyForward):
 		a.stepSpace(1)
@@ -391,16 +408,137 @@ func (a *App) peekSidebar(c *ui.Context) {
 	})
 }
 
+func (a *App) mobileDrawerView(c *ui.Context) {
+	if !a.isCompactMobile(a.winW) {
+		return
+	}
+	winW, winH := c.Size()
+	top, right, bottom, left := c.SafeArea()
+	usableW := max(220, winW-left-right)
+	usableH := max(240, winH-top-bottom)
+	open := !a.focus && (a.narrowShown || a.library.open)
+	ui.Overlay(c, func() {
+		root := ui.Box(c.Key("mobile-drawer")).Fill().PassThrough()
+		v := root.Animate("in", b2f(open), 200*time.Millisecond)
+		if !open && v < 0.01 {
+			root.Hidden(true)
+			return
+		}
+		scrim := ui.Box(c.Key("mobile-drawer-scrim")).Fill().
+			Background(modalScrim(c.Theme().Dark).Alpha(v))
+		if !open {
+			scrim.PassThrough()
+		} else if scrim.Clicked() {
+			a.finishSpaceEdit()
+			a.closeLibrary()
+			a.narrowShown = false
+		}
+		panelW := min(float32(sidebarWidth), max(220, usableW-24))
+		if a.library.open {
+			panelW = min(usableW-8, a.libraryWidth(usableW))
+		}
+		look := a.look
+		panel := ui.Column(c.Key("mobile-drawer-panel")).Absolute().
+			Left(left+6).Top(top+6).Width(panelW).Height(max(200, usableH-12)).
+			Radius(14).Background(look.opaqueTop()).
+			Border(1, c.Theme().Border.Alpha(0.5)).
+			Draw(func(p *ui.Painter, r ui.Rect) { look.paint(p, r, 14, false) }).
+			Shadow(0, 12, 36, 0, black.Alpha(0.32*v)).
+			Translate(-(panelW+left+18)*(1-v), 0).Clip()
+		panel.Children(func() {
+			if a.library.open {
+				a.libraryView(c, panelW)
+				return
+			}
+			a.sidebar(c, true)
+		})
+	})
+}
+
+func (a *App) hasTopOverlayOrModal() bool {
+	return a.palette.open || a.newModal.open || a.settingsOpen || a.toolbarModal.open ||
+		a.replace.open || a.tagRename.open || a.versions.open || a.cleanupModal.open ||
+		a.updates.window || a.updates.communityOpen || a.updates.sponsorOpen ||
+		a.pdfExport != nil || a.imgExport != nil || a.docxExport != nil ||
+		a.pluginModalOpen() || a.gitChanges.open || (a.mergeUI.open && a.mergeUI.session != nil) ||
+		a.unsaved.open || a.tour.open || (a.dbPeek.open && a.dbPeek.mode == dbview.OpenCenterPeek) ||
+		a.mainDocHasFullscreenModal() || (a.preview.shown != nil && !a.preview.closing) ||
+		a.home.morphOpen() || a.spaceForm.open || a.renaming != ""
+}
+
+func (a *App) mobileBackTarget() (useEscape, useBack bool) {
+	if a.recording != "" || a.tour.open || (!isMobileOS(runtime.GOOS) && !a.isCompactMobile(a.winW)) {
+		return false, false
+	}
+	if a.hasTopOverlayOrModal() {
+		return false, false
+	}
+	if a.isMobileDrawerMode() && (a.library.open || a.narrowShown) {
+		return true, true
+	}
+	if a.focus || a.qa.open {
+		return true, true
+	}
+	if a.doc != nil && a.doc.ed != nil && (a.doc.ed.TouchEditing() || a.doc.ed.Anchor != a.doc.ed.Caret) {
+		return true, true
+	}
+	if a.updates.whatsNewOpen {
+		return false, true
+	}
+	if a.doc != nil && a.canGo(-1) {
+		return false, true
+	}
+	if sp := a.state.ActiveSpace(); a.doc != nil && sp != nil && !sp.IsExternal() {
+		return false, true
+	}
+	return false, false
+}
+
+func (a *App) handleMobileBack(c *ui.Context) {
+	useEsc, useBack := a.mobileBackTarget()
+	if !useEsc && !useBack {
+		return
+	}
+	esc := useEsc && c.Shortcut(0, ui.KeyEscape)
+	back := useBack && c.Shortcut(0, ui.KeyBack)
+	if !esc && !back {
+		return
+	}
+	switch {
+	case a.isMobileDrawerMode() && a.library.open:
+		a.closeLibrary()
+	case a.isMobileDrawerMode() && a.narrowShown:
+		a.narrowShown = false
+	case a.focus:
+		a.focus = false
+	case a.qa.open:
+		a.qa.open = false
+	case a.doc != nil && a.doc.ed != nil && a.doc.ed.Anchor != a.doc.ed.Caret:
+		a.doc.ed.SetSelection(a.doc.ed.Caret, a.doc.ed.Caret)
+	case a.doc != nil && a.doc.ed != nil && a.doc.ed.TouchEditing():
+		a.doc.ed.ExitTouchEdit()
+	case back && a.updates.whatsNewOpen:
+		a.closeWhatsNew()
+	case back && a.doc != nil && a.canGo(-1):
+		a.goHistory(-1)
+	case back && a.doc != nil:
+		a.openSpaceHome()
+	}
+}
+
 // main is the toolbar over the card holding the open document.
 func (a *App) main(c *ui.Context, docked float32) {
 	t := c.Theme()
 	w, _ := c.Size()
+	_, safeR, _, safeL := c.SafeArea()
+	availW := max(0, w-safeL-safeR)
+	mobileDrawer := a.isCompactMobile(w)
 	captionWidth := a.captionWidth()
 	dockTarget := float32(sidebarWidth)
-	if a.folded() {
+	if a.folded() || mobileDrawer {
 		dockTarget = 0
 	}
-	if a.library.open {
+	if a.library.open && !mobileDrawer {
 		dockTarget = a.libraryWidth(w)
 	}
 	main := ui.Row(c.Key("main")).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
@@ -410,24 +548,27 @@ func (a *App) main(c *ui.Context, docked float32) {
 		a.qa.dragDist = 0
 	}
 	openTarget := float32(0)
-	if qaVisible {
+	if qaVisible && !mobileDrawer {
 		openTarget = 1
 	}
-	targetW := a.qaTargetWidth(w, dockTarget)
+	targetW := a.qaTargetWidth(availW, dockTarget)
 	if captionWidth > 0 {
-		targetW = min(targetW, max(0, w-docked))
+		targetW = min(targetW, max(0, availW-docked))
 	}
 	// Animate open/close progress (0..1) independently of the user's preferred
 	// width so left-edge drag-to-resize tracks the pointer 1:1 with zero lag.
 	openProgress := main.Animate("qa-open", openTarget, slide)
-	if a.qa.dragging && qaVisible {
+	if a.qa.dragging && qaVisible && !mobileDrawer {
 		openProgress = 1
 	}
 	a.qa.shown = targetW * openProgress
-	if captionWidth > 0 {
-		a.qa.shown = min(a.qa.shown, max(0, w-docked))
+	if mobileDrawer {
+		a.qa.shown = 0
 	}
-	a.qa.resizing = a.qa.dragging || openProgress != openTarget
+	if captionWidth > 0 {
+		a.qa.shown = min(a.qa.shown, max(0, availW-docked))
+	}
+	a.qa.resizing = a.qa.dragging || (!mobileDrawer && openProgress != openTarget)
 	left := float32(8)
 	if docked > 0.5 {
 		left = 0
@@ -447,8 +588,8 @@ func (a *App) main(c *ui.Context, docked float32) {
 			}
 			const compactToolbarWidth = 400
 			caption := max(0, captionWidth-panel)
-			cardW := w - docked - right - left - 2 - panel
-			a.toolbar(c, a.library.open && panel <= 0.5 && caption > 0 && w-docked < compactToolbarWidth, caption, cardW)
+			cardW := availW - docked - right - left - 2 - panel
+			a.toolbar(c, !mobileDrawer && a.library.open && panel <= 0.5 && caption > 0 && availW-docked < compactToolbarWidth, caption, cardW)
 			card := ui.Themed(c.Key("card"), a.documentTheme(a.paperDark)).Grow(1).MinHeight(0).Radius(10).
 				Shadow(0, 1, 4, 0, cardShadow(t)).Border(1, t.Border.Alpha(0.35)).Clip()
 			if a.isSpaceDeskActive() {
@@ -597,7 +738,12 @@ func (a *App) toolbar(c *ui.Context, compact bool, caption, cardWidth float32) {
 		right = 0 // the question panel's header holds the window buttons' room
 	}
 	right += caption
-	toolbar := ui.Row(c.Key("toolbar")).Height(max(bar.Height, 46)).Padding(0, right, 0, 0).Gap(2).AlignItems(ui.Center).DragWindow()
+	phone := a.isCompactMobile(a.winW)
+	minBarH := float32(46)
+	if phone || isMobileOS(runtime.GOOS) {
+		minBarH = 48
+	}
+	toolbar := ui.Row(c.Key("toolbar")).Height(max(bar.Height, minBarH)).Padding(0, right, 0, 0).Gap(2).AlignItems(ui.Center).DragWindow()
 	if !a.updates.whatsNewOpen && a.doc != nil && a.doc.loadErr == nil && !a.doc.isPDF() && !a.doc.isBook() && !a.doc.isMDZ() && !a.doc.isDatabase() && !a.doc.isWhiteboard() {
 		a.contextMenu(c, toolbar, a.customToolbarContextMenu)
 	}
@@ -621,16 +767,18 @@ func (a *App) toolbar(c *ui.Context, compact bool, caption, cardWidth float32) {
 		if iconButton(c, "back", iconBack, i18n.T("后退"), a.withKey(i18n.T("后退"), "back"), !a.canGo(-1)).Clicked() {
 			a.goHistory(-1)
 		}
-		if iconButton(c, "forward", iconForward, i18n.T("前进"), a.withKey(i18n.T("前进"), "forward"), !a.canGo(1)).Clicked() {
-			a.goHistory(1)
-		}
-		if sp := a.state.ActiveSpace(); sp != nil && !sp.IsExternal() {
-			homeBtn := iconButton(c, "space-home", iconHome, i18n.T("空间书桌"), a.withKey(i18n.T("空间书桌"), "space-home"), false)
-			if !a.updates.whatsNewOpen && a.doc == nil && a.split == nil && !(a.spaceForm.open && a.spaceForm.id == "") {
-				homeBtn.Background(glass(c.Theme()))
+		if !phone {
+			if iconButton(c, "forward", iconForward, i18n.T("前进"), a.withKey(i18n.T("前进"), "forward"), !a.canGo(1)).Clicked() {
+				a.goHistory(1)
 			}
-			if homeBtn.Clicked() {
-				a.openSpaceHome()
+			if sp := a.state.ActiveSpace(); sp != nil && !sp.IsExternal() {
+				homeBtn := iconButton(c, "space-home", iconHome, i18n.T("空间书桌"), a.withKey(i18n.T("空间书桌"), "space-home"), false)
+				if !a.updates.whatsNewOpen && a.doc == nil && a.split == nil && !(a.spaceForm.open && a.spaceForm.id == "") {
+					homeBtn.Background(glass(c.Theme()))
+				}
+				if homeBtn.Clicked() {
+					a.openSpaceHome()
+				}
 			}
 		}
 		ui.Box(c).Width(6)
@@ -643,7 +791,7 @@ func (a *App) toolbar(c *ui.Context, compact bool, caption, cardWidth float32) {
 			usable -= bar.Left + 4
 		}
 		ui.Row(c.Key("address-slot")).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Children(func() {
-			a.address(c, usable >= 520)
+			a.address(c, usable >= 520, phone)
 		})
 		ui.Box(c).Width(6)
 		if a.updates.whatsNewOpen {
@@ -651,6 +799,17 @@ func (a *App) toolbar(c *ui.Context, compact bool, caption, cardWidth float32) {
 		} else {
 			a.documentCornerWidth(c, a.doc, cardWidth)
 			a.gitToolbarButton(c)
+		}
+		if phone && !a.updates.whatsNewOpen && a.doc != nil && a.doc.loadErr == nil && a.doc.ed != nil && !a.doc.source && !a.doc.isPDF() && !a.doc.isBook() && !a.doc.isMDZ() && !a.doc.isDatabase() && !a.doc.isWhiteboard() && !a.doc.ed.ReadOnly {
+			if a.doc.ed.TouchEditing() {
+				done := iconButton(c, "mobile-done", iconCheck, i18n.T("完成"), i18n.T("完成编辑"), false)
+				done.Background(glass(c.Theme()))
+				if done.Clicked() {
+					a.doc.ed.ExitTouchEdit()
+				}
+			} else if iconButton(c, "mobile-edit", iconPencil, i18n.T("编辑"), i18n.T("开始编辑"), false).Clicked() {
+				a.doc.ed.EnterTouchEdit()
+			}
 		}
 		ask := iconButton(c, "ask", iconAsk, i18n.T("问答"), a.withKey(i18n.T("向当前空间提问"), "ask"), a.state.ActiveSpace() == nil)
 		if a.qa.open {
@@ -666,7 +825,7 @@ func (a *App) toolbar(c *ui.Context, compact bool, caption, cardWidth float32) {
 // address shows where the document is as a compact clickable title pill: the
 // space, its folders and its name; a click opens the command bar, while the
 // empty strip to its right remains part of the toolbar's DragWindow region.
-func (a *App) address(c *ui.Context, reserveDrag bool) {
+func (a *App) address(c *ui.Context, reserveDrag, shortPath bool) {
 	t := c.Theme()
 	f := ui.Row(c.Key("address")).Shrink(1).MinWidth(0).Height(30).Radius(8).PaddingX(8).Gap(7).
 		AlignItems(ui.Center).Cursor(ui.CursorPointer).Focusable().Role(ui.RoleButton).Label(i18n.T("文档路径"))
@@ -688,7 +847,9 @@ func (a *App) address(c *ui.Context, reserveDrag bool) {
 				ver = Version
 			}
 			ui.Icon(c, iconFile).FontSize(15).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "ArcMD /").TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+			if !shortPath {
+				ui.Text(c, "ArcMD /").TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+			}
 			ui.Text(c, "v"+ver+" "+i18n.T("更新日志")+".md").FontWeight(500).SingleLine().Shrink(1).MinWidth(0)
 			return
 		}
@@ -699,11 +860,13 @@ func (a *App) address(c *ui.Context, reserveDrag bool) {
 		}
 		fileIcon(c, a.doc.rel, a.iconTitle(a.doc.space.ID, a.doc.rel), 16)
 		sp := a.doc.space
-		parts := []string{sp.Name}
-		if dir := path.Dir(a.doc.rel); dir != "." {
-			parts = append(parts, strings.Split(dir, "/")...)
+		if !shortPath {
+			parts := []string{sp.Name}
+			if dir := path.Dir(a.doc.rel); dir != "." {
+				parts = append(parts, strings.Split(dir, "/")...)
+			}
+			ui.Text(c, strings.Join(parts, " / ")+" /").TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
 		}
-		ui.Text(c, strings.Join(parts, " / ")+" /").TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
 		tip := a.doc.rel
 		if sp.IsExternal() {
 			tip = sp.ExternalFiles[a.doc.rel]

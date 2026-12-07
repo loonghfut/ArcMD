@@ -96,8 +96,9 @@ func knobUnder(colors []string, x, y float32) int {
 // preview until the space is created or canceled.
 func (a *App) themeCard(c *ui.Context, f *spaceForm, anchor ui.Element) {
 	fill, ink, rim := spaceEditorSurface(f.theme, false)
-	_, height := c.Size()
-	size := min(float32(padSize), max(220, height-140))
+	_, _, _, _, availW, availH := safeWindowBox(c)
+	cardW := min(float32(editorCardW), max(240, availW-16))
+	size := min(float32(padSize), min(cardW-15, max(200, availH-140)))
 	ui.Overlay(c, func() {
 		pop := ui.PopoverBase(c.Key("theme-card"), anchor, &f.cardOpen, func(card ui.Element) {
 			if f.id == "" {
@@ -107,8 +108,8 @@ func (a *App) themeCard(c *ui.Context, f *spaceForm, anchor ui.Element) {
 			} else {
 				card.AttachTo(anchor, ui.AnchorTopRight, ui.AnchorTopLeft).MarginStart(16)
 			}
-			card.
-				Width(editorCardW).Radius(22).Clip().Padding(9, 0, 14, 0).Gap(14).AlignItems(ui.Center).
+			card.AttachEdgeMargin(8).
+				Width(cardW).Radius(22).Clip().Padding(9, 0, 14, 0).Gap(14).AlignItems(ui.Center).
 				Shadow(0, 8, 24, 0, black.Alpha(0.20)).Border(0.5, rim).
 				Role(ui.RoleDialog).Label(i18n.T("空间主题"))
 			a.tourMark("theme-card", card)
@@ -118,7 +119,7 @@ func (a *App) themeCard(c *ui.Context, f *spaceForm, anchor ui.Element) {
 			card.Children(func() {
 				a.colorPad(c, f, ink, size)
 				swatches(c, f, ink)
-				ui.Row(c).Width(editorCardW).Padding(0, 20, 0, 14).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Width(cardW).Padding(0, 20, 0, 14).Gap(12).AlignItems(ui.Center).Children(func() {
 					waveSlider(c, &f.theme.Intensity, ink)
 					grainDial(c, &f.theme.Noise, ink)
 				})

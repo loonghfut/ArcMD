@@ -172,7 +172,7 @@ func (a *App) tagRenameView(c *ui.Context) {
 		return
 	}
 	a.spaceModal(c, "tag-rename", &r.open, func(t *ui.Theme) {
-		ui.Column(c.Key("tag-rename-body")).Width(380).Gap(12).Children(func() {
+		ui.Column(c.Key("tag-rename-body")).Width(modalBodyWidth(c, 380)).Gap(12).Children(func() {
 			ui.Text(c, i18n.T("重命名标签 #")+r.from).FontSize(16).FontWeight(600)
 			ui.Text(c, fmt.Sprintf(i18n.T("%d 篇文档使用这个标签；其下的标签（#%s/…）一起改名。代码中的不变。"), a.tagCount(r.from), r.from)).
 				FontSize(12).TextColor(t.TextMuted)

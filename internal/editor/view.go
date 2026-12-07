@@ -398,6 +398,31 @@ type Editor struct {
 	captionedImages map[string]bool
 	scrollBounds    ui.Rect
 	surfaceReserve  float32
+
+	touchMode         bool
+	touchEditing      bool
+	touchTapActive    bool
+	touchTapMoved     bool
+	touchTapReleased  bool
+	touchTapCanceled  bool
+	touchTapMargin    bool
+	touchTapInContent bool
+	touchTapDown      ui.Point
+	touchTapUp        ui.Point
+	touchTapTime      time.Time
+	touchTapUpTime    time.Time
+	touchTapScrollY   float32
+	touchTapAt        int
+	touchTapWiki      string
+	touchTapTag       string
+	prevSafeBottom    float32
+	touchHandleDrag   touchHandleDragState
+}
+
+type touchHandleDragState struct {
+	active int // 0=none, 1=start handle, 2=end handle
+	fixed  int
+	pt     ui.Point
 }
 
 type row struct {
@@ -926,6 +951,7 @@ type Options struct {
 	ReadOnlyNotice     string
 	HideFrontmatter    bool
 	CompactMargins     bool
+	TouchMode          bool
 	// Database Linked View embed integration callbacks.
 	LoadDatabase     func(target string) (*database.Store, dbview.Options, uint64, error)
 	OpenDatabase     func(target, viewID string, split bool)
@@ -1153,6 +1179,17 @@ func View(c *ui.Context, e *Editor, o Options) ui.Element {
 	}
 	e.openWiki, e.openTag, e.openLink = o.OpenWiki, o.OpenTag, o.OpenLink
 	e.directLinks, e.disableFind, e.hideReadOnlyNotice, e.hideFrontmatter = o.DirectLinks, o.DisableFind, o.HideReadOnlyNotice, o.HideFrontmatter
+	e.touchMode = o.TouchMode
+	if e.ReadOnly {
+		e.touchEditing = false
+	}
+	_, _, safeBottom, _ := c.SafeArea()
+	if e.touchMode && e.touchEditing && e.prevSafeBottom-safeBottom > 120 {
+		e.ExitTouchEdit()
+	} else if e.touchMode && e.touchEditing && safeBottom-e.prevSafeBottom > 80 {
+		e.reveal = true
+	}
+	e.prevSafeBottom = safeBottom
 	e.readOnlyNotice = o.ReadOnlyNotice
 	e.loadWhiteboard = o.LoadWhiteboard
 	e.createWhiteboard = o.CreateWhiteboard
@@ -1287,6 +1324,9 @@ func View(c *ui.Context, e *Editor, o Options) ui.Element {
 			_, e.viewport = c.Size()
 		}
 		if e.viewport != prevViewport && e.viewport > 0 {
+			if e.touchMode && e.touchEditing && prevViewport > 0 && prevViewport-e.viewport > 80 {
+				e.reveal = true
+			}
 			height := e.scrollContentHeight(o.Footer != nil)
 			e.outlineState.scrollMax = max(0, max(height, e.viewport)-e.viewport)
 			if e.shouldVirtualize() {
@@ -1308,7 +1348,27 @@ func View(c *ui.Context, e *Editor, o Options) ui.Element {
 			content := ui.Box(c.Key("page-content")).Width(o.Width).Height(max(height, e.viewport)).Shrink(0).MarginStart(leftReserve)
 			content.Children(func() {
 				surface = ui.Box(c.Key("writing-surface")).Width(o.Width).Height(max(height, e.viewport)).Shrink(0).
-					HandleTextInput(e).Role(ui.RoleTextField).Label(i18n.T("文档")).FocusRing(false)
+					Label(i18n.T("文档")).FocusRing(false)
+				if e.touchMode {
+					if surface.Clicked() {
+						e.commitTouchTap(c, o.OpenLink)
+					} else if e.touchTapReleased {
+						e.resetTouchTap()
+					}
+					if e.touchMode && surface.LongPressed() {
+						e.resetTouchTap()
+						if e.pointer.Y <= e.contentEnd+40 {
+							if at, ok := e.IndexForPoint(e.pointer); ok {
+								e.selectTouchWord(at)
+							}
+						}
+					}
+				}
+				if e.acceptsTextInput() {
+					surface.HandleTextInput(e).Role(ui.RoleTextField)
+				} else {
+					surface.Role(ui.RoleGroup)
+				}
 				accessTextValue(surface.Access, e.accessText)
 				if e.RequestFocus {
 					e.blurStage = blurIdle
@@ -1324,7 +1384,7 @@ func View(c *ui.Context, e *Editor, o Options) ui.Element {
 						e.bookModalFocusPending = true
 					} else if e.bookBrowsing != "" {
 						e.bookFocusPending = true
-					} else {
+					} else if e.acceptsTextInput() {
 						surface.Focus(ui.FocusOptions{PreventScroll: true})
 						e.lastInput = c.Now()
 					}
@@ -1353,13 +1413,22 @@ func View(c *ui.Context, e *Editor, o Options) ui.Element {
 				} else {
 					e.focused = surface.Focused()
 				}
+				if e.touchEditing && wasFocused && !e.focused && !e.selMenuOpen() && !e.slashOpen && !e.menuOpen && !e.linkOpen && !e.ctxMenuOpen && !e.annotatePanel && e.inlineEditing == "" && !e.find.open {
+					e.touchEditing = false
+				}
 				// Layout used the old focus. Rebuild if a source panel should change.
 				if wasFocused != e.focused && (e.activeDisplayMath() != e.mathEditing || e.activeMermaid() != e.mermaidEditing) {
 					c.After(0)
 				}
-				px, py, geomInside := surface.PointerPosition()
-				inside := geomInside && content.Hovered()
-				e.pointer, e.pointerInside = ui.Point{X: px, Y: py}, inside
+				var px, py float32
+				var geomInside, inside bool
+				if !e.touchMode {
+					px, py, geomInside = surface.PointerPosition()
+					inside = geomInside && content.Hovered()
+					e.pointer, e.pointerInside = ui.Point{X: px, Y: py}, inside
+				} else {
+					e.pointerInside = false
+				}
 				e.fileOver = -1
 				e.fileDragInside = false
 				if o.DropFiles != nil {
@@ -1439,6 +1508,7 @@ func View(c *ui.Context, e *Editor, o Options) ui.Element {
 				e.noteSectionControls(c, o)
 				e.databaseControls(c, o)
 				e.bookmarkMarks(c)
+				e.touchSelectionHandles(c)
 				if o.Footer != nil {
 					footer := ui.Column(c.Key("page-footer")).Absolute().Left(e.padding).Top(e.footerTop()).Width(e.bodyWidth())
 					footer.Children(func() { o.Footer(c) })
@@ -1461,6 +1531,8 @@ func View(c *ui.Context, e *Editor, o Options) ui.Element {
 		e.completeMenu(c, surface)
 		e.headerPopups(c, surface)
 		e.databasePickerControl(c, surface, o)
+	} else if e.touchMode {
+		e.selectionBar(c, surface)
 	}
 	e.imagePreview(c)
 	e.mermaidPreview(c)
@@ -2506,7 +2578,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 					e.paintMath(p, bounds, r, t)
 				}
 				previewSelected := e.sourcePreview.selected && r.leaf.Block.ID == e.sourcePreview.id && (r.mathHidden && r.math != nil || r.mermaidHidden && r.mermaid != nil) && (e.focused || e.ctxMenuOpen) && !e.ReadOnly && !e.printing
-				textSelected := (e.focused || e.ctxMenuOpen || e.selMenuOpen()) && selection.End > r.leaf.Start && selection.Start < r.leaf.End && e.inlineMath.blockID != r.leaf.Block.ID
+				textSelected := (e.focused || e.ctxMenuOpen || e.selMenuOpen() || e.touchMode) && selection.End > r.leaf.Start && selection.Start < r.leaf.End && e.inlineMath.blockID != r.leaf.Block.ID
 				if len(e.blocks.ids) == 0 && (previewSelected || textSelected) {
 					if r.mathHidden && r.math != nil {
 						w, h := r.math.W*r.mathScale, (r.math.Ascent+r.math.Descent)*r.mathScale
@@ -3223,22 +3295,24 @@ func (e *Editor) structuralPointer(ev ui.InputEvent) bool {
 				return true
 			}
 		}
-		hs, he := e.visibleHandleRange(ev.Y-64, ev.Y+64)
-		for hi := hs; hi < he; hi++ {
-			h := *e.indexedHandle(hi)
-			if p := h.plus(); p.Contains(ev.X, ev.Y) {
-				if h.index >= 0 && h.index < len(e.Doc.Blocks) && e.Doc.Blocks[h.index].ID == h.id {
-					e.insertEmptyParagraphAt(h.index + 1)
+		if !e.touchMode {
+			hs, he := e.visibleHandleRange(ev.Y-64, ev.Y+64)
+			for hi := hs; hi < he; hi++ {
+				h := *e.indexedHandle(hi)
+				if p := h.plus(); p.Contains(ev.X, ev.Y) {
+					if h.index >= 0 && h.index < len(e.Doc.Blocks) && e.Doc.Blocks[h.index].ID == h.id {
+						e.insertEmptyParagraphAt(h.index + 1)
+					}
+					return true
 				}
-				return true
-			}
-			if ev.X >= h.rect.X && ev.X <= h.rect.X+h.rect.W && ev.Y >= h.rect.Y && ev.Y <= h.rect.Y+h.rect.H {
-				if !e.blockSelected(h.id) {
-					e.clearBlocks()
+				if ev.X >= h.rect.X && ev.X <= h.rect.X+h.rect.W && ev.Y >= h.rect.Y && ev.Y <= h.rect.Y+h.rect.H {
+					if !e.blockSelected(h.id) {
+						e.clearBlocks()
+					}
+					e.dragID, e.dropIndex = h.id, h.index
+					e.dragStartY, e.dragY, e.dragActive = ev.Y, ev.Y, false
+					return true
 				}
-				e.dragID, e.dropIndex = h.id, h.index
-				e.dragStartY, e.dragY, e.dragActive = ev.Y, ev.Y, false
-				return true
 			}
 		}
 	}
@@ -3383,6 +3457,32 @@ func (e *Editor) inInlineMathPopover(x, y float32) bool {
 		x >= pop.X && x <= pop.X+pop.W && y >= pop.Y && y <= pop.Y+pop.H
 }
 
+// TouchEditing reports whether a TouchMode editor is currently accepting text input.
+func (e *Editor) TouchEditing() bool { return e.touchEditing }
+
+// EnterTouchEdit switches a TouchMode editor into active text editing and requests focus.
+func (e *Editor) EnterTouchEdit() {
+	if e.ReadOnly {
+		return
+	}
+	e.touchEditing = true
+	e.RequestFocus = true
+}
+
+// ExitTouchEdit returns a TouchMode editor to browse mode and blurs the writing surface.
+func (e *Editor) ExitTouchEdit() {
+	if !e.touchEditing {
+		return
+	}
+	e.touchEditing = false
+	e.RequestFocus = false
+	e.blur()
+}
+
+func (e *Editor) touchBrowseActive() bool { return e.touchMode && !e.touchEditing }
+
+func (e *Editor) acceptsTextInput() bool { return !e.touchMode || (!e.ReadOnly && e.touchEditing) }
+
 // blur exits active editing on the writing surface, hiding the caret and
 // dismissing transient block, formula, and menu states.
 func (e *Editor) blur() {
@@ -3395,6 +3495,7 @@ func (e *Editor) blur() {
 		e.SetSelection(e.Caret, e.Caret)
 	}
 	e.clearBlocks()
+	e.touchHandleDrag = touchHandleDragState{}
 	e.blocks.marquee, e.blocks.marqueeArm = false, false
 	e.dragging = false
 	e.pressedCodeID = ""

@@ -312,8 +312,11 @@ type App struct {
 	recordFocus bool
 	// focus is focus mode; narrow whether the window is narrow enough to
 	// fold the sidebar away, narrowShown whether it is shown anyway
-	// (focus.go).
+	// (focus.go). winW caches the latest window width in DIPs; mobileUI
+	// forces mobile phone UI layout in tests when not running on Android/iOS.
 	focus, narrow, narrowReady, narrowShown bool
+	mobileUI                                bool
+	winW                                    float32
 	unsaved                                 unsavedPrompt
 	// versions is the history window (versions.go); bin keeps what was
 	// deleted recently, which the library lists (trash.go).
@@ -525,11 +528,18 @@ func (a *App) firstRun() error {
 	return a.store.Save(a.state)
 }
 
+func isMobileOS(goos string) bool {
+	return goos == "android" || goos == "ios"
+}
+
 // AcquireSingleInstance takes the desktop single-instance lock before App
 // initialization so a second launch exits immediately without racing on
 // spaces.json or legacy space migration.
 func AcquireSingleInstance(cfg Config) bool {
 	mygo.App.SetPath(mygo.PathUserData, cfg.ConfigDir)
+	if isMobileOS(runtime.GOOS) {
+		return true
+	}
 	return mygo.App.RequestSingleInstanceLock()
 }
 
@@ -538,12 +548,12 @@ func (a *App) Run() error {
 	mygo.App.SetPath(mygo.PathUserData, a.cfg.ConfigDir)
 	// MyGo reopens crash.log in PathLogs when a packaged app starts.
 	mygo.App.SetPath(mygo.PathLogs, a.cfg.ConfigDir)
-	if !mygo.App.RequestSingleInstanceLock() {
+	if !isMobileOS(runtime.GOOS) && !mygo.App.RequestSingleInstanceLock() {
 		return nil
 	}
 	a.styleCfg.portablePath = discoverPortableStylePathFor(a.cfg)
 	var pending []string
-	if !mygo.App.IsPackaged() {
+	if !mygo.App.IsPackaged() && len(os.Args) > 1 {
 		wd, _ := os.Getwd()
 		pending = documentArguments(os.Args[1:], wd)
 	}
@@ -677,7 +687,16 @@ func (a *App) Run() error {
 		a.search.async = true
 		a.refreshSearch()
 		a.updates.svc, a.updates.async = mygoUpdates{}, true
-		_ = a.startAgentIPC()
+		if !isMobileOS(runtime.GOOS) {
+			_ = a.startAgentIPC()
+		}
+		if isMobileOS(runtime.GOOS) {
+			mygo.Power.OnSuspend(func() {
+				if a.win != nil {
+					a.win.Update(a.flushOnSuspend)
+				}
+			})
+		}
 		a.win.OnClose(func(event *mygo.CloseEvent) {
 			if !a.closeMain(a.win, runtime.GOOS) {
 				event.PreventDefault()
@@ -688,6 +707,19 @@ func (a *App) Run() error {
 	a.clearStartupGuard()
 	a.stopAgentIPC()
 	return err
+}
+
+// flushOnSuspend persists open edits, space layout, and reading positions when
+// a mobile OS suspends the app to the background.
+func (a *App) flushOnSuspend() {
+	if a == nil {
+		return
+	}
+	_ = a.flush()
+	if a.captureSplits() {
+		a.saveState()
+	}
+	a.flushReadingPositions()
 }
 
 func (a *App) startupGuardPath() string {
@@ -1184,7 +1216,9 @@ func (a *App) openFavorite(f space.Favorite) {
 // at once, once the user has answered a prompt to leave the one open now,
 // or in the window that already has it.
 func (a *App) openIn(sp *space.Space, rel string, shown ...func(*document)) {
+	a.exitMobileTouchEdit()
 	if sp != nil && a.showIn(sp, rel, shown...) {
+		a.exitMobileTouchEdit()
 		p := place{sp.ID, rel}
 		if a.at < len(a.history) && a.history[a.at] == p {
 			return
@@ -1591,6 +1625,9 @@ func (a *App) newDocAt(dir string, index int) {
 		d.ensureBodyParagraph()
 		d.ed.SetSelection(0, 0)
 		d.ed.RequestFocus = true
+		if a.isCompactMobile(a.winW) {
+			d.ed.EnterTouchEdit()
+		}
 	}
 }
 

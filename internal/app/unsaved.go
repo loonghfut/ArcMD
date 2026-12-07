@@ -130,7 +130,7 @@ func (a *App) unsavedPromptView(c *ui.Context) {
 		title = fmt.Sprintf(i18n.T("保存对「%s」等 %d 篇文档的修改吗？"), docs[0].title(), len(docs))
 	}
 	a.spaceModal(c, "unsaved-prompt", &a.unsaved.open, func(t *ui.Theme) {
-		ui.Column(c.Key("unsaved-body")).Width(390).Gap(14).Children(func() {
+		ui.Column(c.Key("unsaved-body")).Width(modalBodyWidth(c, 390)).Gap(14).Children(func() {
 			ui.Column(c).Gap(6).Children(func() {
 				ui.Text(c, title).FontSize(16).FontWeight(600)
 				ui.Text(c, i18n.T("已关闭自动保存，如果不保存，未保存的修改将会丢失。")).FontSize(13).LineHeight(1.5).TextColor(t.TextMuted)

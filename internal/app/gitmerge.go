@@ -931,13 +931,19 @@ func (a *App) spaceModal(c *ui.Context, key string, open *bool, fn func(mt *ui.T
 	base := c.Theme()
 	mt := spaceModalTheme(base, look)
 	shadow := settingsColors(base, look).shadow
-	w, h := c.Size()
+	top, right, bottom, left, availW, availH := safeWindowBox(c)
+	pad := float32(20)
+	if availW < 420 {
+		pad = 14
+	}
+	maxW := max(240, availW-24)
+	maxH := max(240, availH-24)
 	const radius float32 = 16
 	return ui.DialogBase(c.Key(key), open, func(backdrop, panel ui.Element) {
 		styleModalBackdrop(backdrop, base, look)
-		panel.Padding(20).Gap(12).Radius(radius).MaxWidth(w-40).MaxHeight(h-40).
+		backdrop.Padding(top, right, bottom, left)
+		panel.Padding(pad).Gap(12).Radius(radius).MaxWidth(maxW).MaxHeight(maxH).
 			Background(ui.Transparent).
-			Material(uiglass.Blur{Radius: 22}).
 			BorderWidth(1).
 			BorderLinearGradient(pluginCardRimGradient(mt)).
 			Shadow(0, 24, 64, -12, shadow).
@@ -945,6 +951,9 @@ func (a *App) spaceModal(c *ui.Context, key string, open *bool, fn func(mt *ui.T
 				paintSpaceModal(pt, r, radius, mt, look)
 			}).
 			Transition(modalTransition)
+		if a.useGlassBlur() {
+			panel.Material(uiglass.Blur{Radius: 22})
+		}
 		ui.Themed(c, mt).Background(ui.Transparent).Children(func() {
 			fn(mt)
 		})

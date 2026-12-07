@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"math"
+	"runtime"
 	"sync"
 	"time"
 
@@ -765,7 +766,7 @@ func (a *App) sponsorView(c *ui.Context) {
 				sponsorQRTray(c, sl, 192)
 			})
 		} else {
-			cardW := min(winW-48, float32(360))
+			cardW := modalBodyWidth(c, 360)
 			card.Width(cardW)
 			ui.Column(c.Key("sponsor-layout-narrow")).FillWidth().Padding(24, 20, 20, 20).Gap(16).AlignItems(ui.Center).Children(func() {
 				sponsorEditorialCopy(c, sl, true)
@@ -809,6 +810,8 @@ func (a *App) whatsNewDocumentView(c *ui.Context, cardWidth float32) {
 		HideFrontmatter: true,
 		Column:          a.prefs.Column(),
 		FullWidth:       a.prefs.FullWidth(),
+		CompactMargins:  a.isCompactMobile(a.winW),
+		TouchMode:       isMobileOS(runtime.GOOS) || a.isCompactMobile(a.winW),
 		CopyPlainText:   a.prefs.CopyPlainText,
 		CodeNoWrap:      a.prefs.CodeNoWrap,
 		CodeMaxHeight:   a.prefs.CodeMaxHeight,

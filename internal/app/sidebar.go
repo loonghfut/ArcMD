@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -165,10 +166,14 @@ func (a *App) sidebarDensity() string {
 }
 
 func (a *App) sidebarRowHeight() float32 {
-	if a.prefs == nil {
-		return 32
+	h := float32(32)
+	if a.prefs != nil {
+		h = a.prefs.SidebarRowHeight()
 	}
-	return a.prefs.SidebarRowHeight()
+	if isMobileOS(runtime.GOOS) || a.isMobileDrawerMode() {
+		return max(h, 40)
+	}
+	return h
 }
 
 func (a *App) sidebarRowFontSize() float32 {
@@ -239,11 +244,15 @@ func (a *App) sidebar(c *ui.Context, floating bool) {
 		top.Children(func() {
 			ui.Spacer(c)
 			label := i18n.T("收起侧边栏")
-			if floating {
+			if floating && !a.isMobileDrawerMode() {
 				label = i18n.T("固定侧边栏")
 			}
 			if iconButton(c, "toggle-sidebar", iconSidebar, label, label+" (⌘\\)", false).Clicked() {
-				a.toggleSidebar()
+				if a.library.open && a.isMobileDrawerMode() {
+					a.closeLibrary()
+				} else {
+					a.toggleSidebar()
+				}
 			}
 		})
 		if sp == nil {
@@ -708,7 +717,7 @@ func (a *App) spaceHeader(c *ui.Context, sp *space.Space, live bool) {
 			})
 		}
 		more := iconButton(c, "space-more", iconEllipsis, i18n.T("空间菜单"), i18n.T("空间菜单"), false).Size(24, 24).Shrink(0)
-		if !lit {
+		if !lit && !isMobileOS(runtime.GOOS) && !a.isMobileDrawerMode() {
 			more.Opacity(0)
 		}
 		if live {
@@ -1354,6 +1363,7 @@ func (a *App) nodeRowWith(c *ui.Context, sp *space.Space, n *vault.Node, depth i
 				a.toggleFolder(n.Path)
 			} else {
 				a.open(n.Path)
+				a.closeMobileDrawer()
 			}
 		}
 	}

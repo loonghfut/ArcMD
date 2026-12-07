@@ -814,55 +814,57 @@ func (e *Editor) slashMenu(c *ui.Context, surface ui.Element) {
 		// Sync pointer hover only when the pointer actually moves, so a
 		// stationary cursor parked under a freshly opened menu or submenu
 		// never hijacks keyboard selection.
-		sb := surface.LayoutBounds()
-		sx, sy, _ := surface.PointerPosition()
-		ptrWin := ui.Point{X: sb.X + sx, Y: sb.Y + sy}
 		needRedraw := false
-		if !ptr.initialized {
-			ptr.initialized = true
-			ptr.lastWinPtr = ptrWin
-			ptr.hoveredMain = curHoverMain
-			ptr.hoveredSub = curHoverSub
-		} else {
-			ptrMoved := ptrWin != ptr.lastWinPtr
-			ptr.lastWinPtr = ptrWin
-			if ptrMoved {
-				if curHoverMain >= 0 && curHoverMain < len(entries) {
-					en := entries[curHoverMain]
-					if e.slashIndex != curHoverMain {
-						e.slashIndex = curHoverMain
-						needRedraw = true
-					}
-					if en.submenu != nil {
-						if e.slashSub != en.submenu.id || e.slashSubIndex != -1 || e.slashSubKey {
-							e.slashSub = en.submenu.id
-							e.slashSubIndex = -1
-							e.slashSubKey = false
-							needRedraw = true
-						}
-					} else if e.slashSub != "" || e.slashSubIndex != -1 || e.slashSubKey {
-						e.resetSlashSub()
-						needRedraw = true
-					}
-				}
-				if activeSub != nil {
-					if curHoverSub >= 0 && curHoverSub < len(activeSub.items) {
-						if e.slashSubIndex != curHoverSub || e.slashSubKey {
-							e.slashSubIndex = curHoverSub
-							e.slashSubKey = false
-							needRedraw = true
-						}
-					} else if ptr.hoveredSub >= 0 && !e.slashSubKey && e.slashSubIndex != -1 {
-						e.slashSubIndex = -1
-						needRedraw = true
-					}
-				}
-			}
-			ptr.hoveredMain = curHoverMain
-			if activeSub != nil {
+		if !e.touchMode {
+			sb := surface.LayoutBounds()
+			sx, sy, _ := surface.PointerPosition()
+			ptrWin := ui.Point{X: sb.X + sx, Y: sb.Y + sy}
+			if !ptr.initialized {
+				ptr.initialized = true
+				ptr.lastWinPtr = ptrWin
+				ptr.hoveredMain = curHoverMain
 				ptr.hoveredSub = curHoverSub
 			} else {
-				ptr.hoveredSub = -1
+				ptrMoved := ptrWin != ptr.lastWinPtr
+				ptr.lastWinPtr = ptrWin
+				if ptrMoved {
+					if curHoverMain >= 0 && curHoverMain < len(entries) {
+						en := entries[curHoverMain]
+						if e.slashIndex != curHoverMain {
+							e.slashIndex = curHoverMain
+							needRedraw = true
+						}
+						if en.submenu != nil {
+							if e.slashSub != en.submenu.id || e.slashSubIndex != -1 || e.slashSubKey {
+								e.slashSub = en.submenu.id
+								e.slashSubIndex = -1
+								e.slashSubKey = false
+								needRedraw = true
+							}
+						} else if e.slashSub != "" || e.slashSubIndex != -1 || e.slashSubKey {
+							e.resetSlashSub()
+							needRedraw = true
+						}
+					}
+					if activeSub != nil {
+						if curHoverSub >= 0 && curHoverSub < len(activeSub.items) {
+							if e.slashSubIndex != curHoverSub || e.slashSubKey {
+								e.slashSubIndex = curHoverSub
+								e.slashSubKey = false
+								needRedraw = true
+							}
+						} else if ptr.hoveredSub >= 0 && !e.slashSubKey && e.slashSubIndex != -1 {
+							e.slashSubIndex = -1
+							needRedraw = true
+						}
+					}
+				}
+				ptr.hoveredMain = curHoverMain
+				if activeSub != nil {
+					ptr.hoveredSub = curHoverSub
+				} else {
+					ptr.hoveredSub = -1
+				}
 			}
 		}
 
@@ -1350,7 +1352,7 @@ func (e *Editor) selectionBar(c *ui.Context, surface ui.Element) {
 	sel := e.Selection().Range
 	menuWasOpen := e.selMenuOpen()
 	// TeX source has no rich-text marks, and the bar can cover its popover.
-	if (!e.focused && !menuWasOpen) || sel.Start == sel.End || e.dragging || e.inlineEditing != "" || e.slashOpen || e.mark != nil || e.menuOpen || e.linkOpen || e.ctxMenuOpen || !e.canInlineFormat() {
+	if (!e.focused && !menuWasOpen && !(e.touchMode && sel.Start != sel.End)) || sel.Start == sel.End || e.dragging || e.touchHandleDrag.active != 0 || e.inlineEditing != "" || e.slashOpen || e.mark != nil || e.menuOpen || e.linkOpen || e.ctxMenuOpen || (!e.canInlineFormat() && !e.touchMode) {
 		e.selTurnOpen, e.selAlignOpen = false, false
 		e.annotatePanel = false
 		return
@@ -1367,13 +1369,29 @@ func (e *Editor) selectionBar(c *ui.Context, surface ui.Element) {
 	}
 	last, _, _ := e.BoundsForRange(ui.TextInputRange{Start: sel.End, End: sel.End})
 	bounds := surface.Bounds()
+	formatButtons := !e.ReadOnly && e.canInlineFormat()
 	width, height := float32(422), float32(42)
+	if e.touchMode {
+		switch {
+		case formatButtons:
+			width = 680
+		case e.ReadOnly:
+			width = 148
+		default:
+			width = 276
+		}
+	}
 	windowW, windowH := c.Size()
-	x := max(8, min(bounds.X+first.X-12, windowW-width-12))
+	_, safeR, _, safeL := c.SafeArea()
+	availW := max(200, windowW-safeL-safeR)
+	barW := min(width, max(200, availW-16))
+	minX := safeL + 8
+	maxX := max(minX, windowW-safeR-barW-8)
+	x := max(minX, min(bounds.X+first.X-12, maxX))
 	if first.Y == last.Y {
 		// One line: centered over it, but not left of the text column,
 		// which would put it over the sidebar.
-		x = max(8, min(max(bounds.X+(first.X+last.X)/2-width/2, bounds.X+e.padding-12), windowW-width-12))
+		x = max(minX, min(max(bounds.X+(first.X+last.X)/2-barW/2, bounds.X+e.padding-12), maxX))
 	}
 	// Above the selection's first line while that stays in view, else below
 	// its last; a selection taller than the view keeps the bar at the
@@ -1381,7 +1399,11 @@ func (e *Editor) selectionBar(c *ui.Context, surface ui.Element) {
 	top, bottom := bounds.Y+e.Scroll.Y, bounds.Y+e.Scroll.Y+e.viewport
 	y := bounds.Y + first.Y - height - 5
 	if y < top+4 {
-		y = bounds.Y + last.Y + last.H + 5
+		belowOffset := float32(5)
+		if e.touchMode {
+			belowOffset = 30
+		}
+		y = bounds.Y + last.Y + last.H + belowOffset
 		if y+height > bottom-4 {
 			y = top + 8
 		}
@@ -1390,82 +1412,142 @@ func (e *Editor) selectionBar(c *ui.Context, surface ui.Element) {
 	style := e.Engine.CurrentStyle()
 	ui.Overlay(c, func() {
 		bar := ui.Row(c.Key("selection-bar")).Absolute().Left(x).Top(y).Height(height).PaddingX(8).Gap(8).AlignItems(ui.Center)
+		if barW < width {
+			bar.Width(barW)
+		}
 		panelBuilt, outsidePanel := false, false
 		e.popover(c, bar).Children(func() {
-			drop := func(key, tip string, icon *ui.SVG, open *bool, build func(m *ui.Menu)) {
-				was := *open
-				b := ui.ButtonBase(c.Key(key)).Size(44, 24).Radius(4).Label(tip).Tooltip(tip).KeepFocus().Cursor(ui.CursorPointer)
-				if b.Hovered() || was {
-					b.Background(e.page.Hover)
-				}
-				opts := GlassPopoverMenuButtonOptions(c.Theme(), e.page, ui.PopoverMenuButtonOptions{Open: open})
-				origPanel := opts.Panel
-				opts.Panel = func(panel ui.Element) {
-					panelBuilt = true
-					if panel.PressedOutside() {
-						outsidePanel = true
+			buildItems := func() {
+				drop := func(key, tip string, icon *ui.SVG, open *bool, build func(m *ui.Menu)) {
+					was := *open
+					b := ui.ButtonBase(c.Key(key)).Size(44, 24).Radius(4).Label(tip).Tooltip(tip).KeepFocus().Cursor(ui.CursorPointer)
+					if b.Hovered() || was {
+						b.Background(e.page.Hover)
 					}
-					if origPanel != nil {
-						origPanel(panel)
+					opts := GlassPopoverMenuButtonOptions(c.Theme(), e.page, ui.PopoverMenuButtonOptions{Open: open})
+					origPanel := opts.Panel
+					opts.Panel = func(panel ui.Element) {
+						panelBuilt = true
+						if panel.PressedOutside() {
+							outsidePanel = true
+						}
+						if origPanel != nil {
+							origPanel(panel)
+						}
 					}
-				}
-				b.PopoverMenuButton(build, opts)
-				if !was && *open {
-					DismissNativeIME()
-					e.annotatePanel = false
-				}
-				b.Children(func() {
-					ui.Row(c).Grow(1).Gap(6).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icon).FontSize(18).TextColor(e.page.CodeText)
-						ui.Icon(c, iconChevron).FontSize(12).TextColor(e.page.Placeholder)
+					b.PopoverMenuButton(build, opts)
+					if !was && *open {
+						DismissNativeIME()
+						e.annotatePanel = false
+					}
+					b.Children(func() {
+						ui.Row(c).Grow(1).Gap(6).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, icon).FontSize(18).TextColor(e.page.CodeText)
+							ui.Icon(c, iconChevron).FontSize(12).TextColor(e.page.Placeholder)
+						})
 					})
-				})
-			}
-			sep := func() { ui.Box(c).Size(1, 20).Background(c.Theme().Border) }
-			drop("float:turn", i18n.T("转换为"), kindIcon(leaf.Block), &e.selTurnOpen, func(m *ui.Menu) {
-				for _, it := range turnItems(leaf.Block) {
-					if m.Item(it.label()).Checked(sameKind(leaf.Block, it)).Chosen() {
-						e.insertItem(it)
-					}
 				}
-			})
-			sep()
-			align := map[string]*ui.SVG{"center": iconAlignCenter, "right": iconAlignRight}[leaf.Block.Align]
-			if align == nil {
-				align = iconAlignLeft
-			}
-			drop("float:align", i18n.T("对齐方式"), align, &e.selAlignOpen, func(m *ui.Menu) {
-				for _, a := range []struct{ name, value string }{{i18n.T("左对齐"), "left"}, {i18n.T("居中对齐"), "center"}, {i18n.T("右对齐"), "right"}} {
-					if m.Item(a.name).Checked(leaf.Block.Align == a.value || a.value == "left" && leaf.Block.Align == "").Chosen() {
-						e.Engine.Align(a.value)
+				sep := func() { ui.Box(c).Size(1, 20).Background(c.Theme().Border) }
+				if e.touchMode {
+					services := c.Services()
+					actionBtn := func(key string, icon *ui.SVG, label string) ui.Element {
+						b := ui.ButtonBase(c.Key(key)).Height(24).PaddingX(7).Radius(4).Center().
+							Label(label).Tooltip(label).KeepFocus().Cursor(ui.CursorPointer)
+						if b.Hovered() {
+							b.Background(e.page.Hover)
+						}
+						b.Children(func() {
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+								ui.Icon(c, icon).FontSize(14).TextColor(e.page.CodeText)
+								ui.Text(c, label).FontSize(12).TextColor(e.page.CodeText).NoWrap().SingleLine()
+							})
+						})
+						return b
+					}
+					if actionBtn("float:copy", iconCopy, i18n.T("复制")).Clicked() {
+						e.command("copy", services.ReadClipboard, services.WriteClipboard)
+						e.SetSelection(sel.End, sel.End)
+						if e.touchEditing {
+							e.RequestFocus = true
+						}
+					}
+					if !e.ReadOnly {
+						if actionBtn("float:cut", iconScissors, i18n.T("剪切")).Clicked() {
+							e.command("cut", services.ReadClipboard, services.WriteClipboard)
+							if e.touchEditing {
+								e.RequestFocus = true
+							}
+						}
+						if actionBtn("float:paste", iconClipboard, i18n.T("粘贴")).Clicked() {
+							e.command("paste", services.ReadClipboard, services.WriteClipboard)
+							if e.touchEditing {
+								e.RequestFocus = true
+							}
+						}
+					}
+					if actionBtn("float:selectall", iconSelectAll, i18n.T("全选")).Clicked() {
+						e.selectAll()
+						if e.touchEditing {
+							e.RequestFocus = true
+						}
+					}
+					if !formatButtons {
+						return
+					}
+					sep()
+				}
+				drop("float:turn", i18n.T("转换为"), kindIcon(leaf.Block), &e.selTurnOpen, func(m *ui.Menu) {
+					for _, it := range turnItems(leaf.Block) {
+						if m.Item(it.label()).Checked(sameKind(leaf.Block, it)).Chosen() {
+							e.insertItem(it)
+						}
+					}
+				})
+				sep()
+				align := map[string]*ui.SVG{"center": iconAlignCenter, "right": iconAlignRight}[leaf.Block.Align]
+				if align == nil {
+					align = iconAlignLeft
+				}
+				drop("float:align", i18n.T("对齐方式"), align, &e.selAlignOpen, func(m *ui.Menu) {
+					for _, a := range []struct{ name, value string }{{i18n.T("左对齐"), "left"}, {i18n.T("居中对齐"), "center"}, {i18n.T("右对齐"), "right"}} {
+						if m.Item(a.name).Checked(leaf.Block.Align == a.value || a.value == "left" && leaf.Block.Align == "").Chosen() {
+							e.Engine.Align(a.value)
+							e.RequestFocus = true
+						}
+					}
+				})
+				sep()
+				mark := func(key string, icon *ui.SVG, tip, marker string, on bool) {
+					if markButton(c, e.page, key, icon, tip, on).Clicked() {
+						e.Wrap(marker)
 						e.RequestFocus = true
 					}
 				}
-			})
-			sep()
-			mark := func(key string, icon *ui.SVG, tip, marker string, on bool) {
-				if markButton(c, e.page, key, icon, tip, on).Clicked() {
-					e.Wrap(marker)
-					e.RequestFocus = true
+				mark("float:**", iconBold, i18n.T("加粗 (⌘B)\nMarkdown：**文本**"), "**", style.Bold)
+				mark("float:~~", iconStrike, i18n.T("删除线 (⇧⌘X)\nMarkdown：~~文本~~"), "~~", style.Strike)
+				mark("float:*", iconItalic, i18n.T("倾斜 (⌘I)\nMarkdown：*文本*"), "*", style.Italic)
+				mark("float:_", iconUnderline, i18n.T("下划线 (⌘U)"), "_", style.Underline)
+				if markButton(c, e.page, "float:link", iconLink, i18n.T("添加链接"), style.Link != "").Clicked() {
+					e.EditLink()
+				}
+				mark("float:`", iconCode, i18n.T("行内代码 (⌘E)\nMarkdown：`代码`"), "`", style.Code)
+				sep()
+				e.annotateSplit(c)
+				clearTip := i18n.T("清除样式")
+				if combo := e.binding("clear-format"); combo.Valid() {
+					clearTip = fmt.Sprintf("%s (%s)", clearTip, combo.Label())
+				}
+				clearBtn := markButton(c, e.page, "float:clear", iconRemoveFormatting, clearTip, false).Label(i18n.T("清除样式"))
+				if clearBtn.Clicked() {
+					e.ClearFormatting()
 				}
 			}
-			mark("float:**", iconBold, i18n.T("加粗 (⌘B)\nMarkdown：**文本**"), "**", style.Bold)
-			mark("float:~~", iconStrike, i18n.T("删除线 (⇧⌘X)\nMarkdown：~~文本~~"), "~~", style.Strike)
-			mark("float:*", iconItalic, i18n.T("倾斜 (⌘I)\nMarkdown：*文本*"), "*", style.Italic)
-			mark("float:_", iconUnderline, i18n.T("下划线 (⌘U)"), "_", style.Underline)
-			if markButton(c, e.page, "float:link", iconLink, i18n.T("添加链接"), style.Link != "").Clicked() {
-				e.EditLink()
-			}
-			mark("float:`", iconCode, i18n.T("行内代码 (⌘E)\nMarkdown：`代码`"), "`", style.Code)
-			sep()
-			e.annotateSplit(c)
-			clearTip := i18n.T("清除样式")
-			if combo := e.binding("clear-format"); combo.Valid() {
-				clearTip = fmt.Sprintf("%s (%s)", clearTip, combo.Label())
-			}
-			clearBtn := markButton(c, e.page, "float:clear", iconRemoveFormatting, clearTip, false).Label(i18n.T("清除样式"))
-			if clearBtn.Clicked() {
-				e.ClearFormatting()
+			if barW < width {
+				ui.ScrollHorizontal(c.Key("selection-bar-scroll")).Grow(1).MinWidth(0).Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(buildItems)
+				})
+			} else {
+				buildItems()
 			}
 		})
 		if menuWasOpen && !e.selMenuOpen() && ((panelBuilt && !outsidePanel) || bar.PressedInside()) {
@@ -1479,7 +1561,7 @@ func (e *Editor) selectionBar(c *ui.Context, surface ui.Element) {
 			if py+annotationPanelHeight > windowH-8 && y-annotationPanelHeight-4 > 8 {
 				py = y - annotationPanelHeight - 4
 			}
-			px := max(8, min(x+width-annotationPanelWidth, windowW-annotationPanelWidth-8))
+			px := max(minX, min(x+barW-annotationPanelWidth, windowW-safeR-annotationPanelWidth-8))
 			py = max(8, min(py, windowH-annotationPanelHeight-8))
 			e.annotationPanel(c, px, py)
 		}

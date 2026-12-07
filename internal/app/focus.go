@@ -2,6 +2,7 @@ package app
 
 import (
 	"image"
+	"runtime"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/bookdoc"
@@ -19,9 +20,37 @@ import (
 // itself, as Arc's does. Widening again waits until narrowUnfoldWidth so
 // re-opening the sidebar never makes the document narrower than before.
 const (
-	narrowWidth       = 900
-	narrowUnfoldWidth = narrowWidth + sidebarWidth + 10
+	narrowWidth            = 900
+	narrowUnfoldWidth      = narrowWidth + sidebarWidth + 10
+	mobilePhoneWidth       = 460
+	mobileTabletPhoneWidth = 720
 )
+
+// isCompactMobile reports whether a window width w should use the phone
+// overlay drawer, full-width overlays, and compact toolbar rather than
+// docking the sidebar beside the document.
+func (a *App) isCompactMobile(w float32) bool {
+	if !isMobileOS(runtime.GOOS) && !a.mobileUI {
+		return false
+	}
+	return w <= 0 || w < mobileTabletPhoneWidth
+}
+
+func (a *App) isMobileDrawerMode() bool {
+	return a.isCompactMobile(a.winW)
+}
+
+func (a *App) closeMobileDrawer() {
+	if a.isMobileDrawerMode() {
+		a.narrowShown = false
+	}
+}
+
+func (a *App) exitMobileTouchEdit() {
+	if a.doc != nil && a.doc.ed != nil {
+		a.doc.ed.ExitTouchEdit()
+	}
+}
 
 // narrowTick notes whether the window is narrow; crossing the threshold
 // forgets the sidebar shown while narrow.
@@ -51,6 +80,7 @@ func (a *App) toggleSidebar() {
 	a.finishSpaceEdit()
 	if a.narrow {
 		if a.folded() {
+			a.exitMobileTouchEdit()
 			a.sidebarHidden, a.narrowShown = false, true
 		} else {
 			a.narrowShown = false
@@ -197,8 +227,11 @@ func (a *App) focusView(c *ui.Context) {
 	ui.Column(c.Key("focus")).Grow(1).MinWidth(0).Padding(0, 8, 8, 8).Children(func() {
 		bar := c.TitleBar()
 		top := ui.Row(c.Key("focus-bar")).Height(max(bar.Height, 36)).Padding(0, bar.Right+a.captionWidth(), 0, bar.Left).Gap(2).AlignItems(ui.Center).DragWindow()
-		_, py, inside := c.Root().PointerPosition()
-		show := inside && py < 60
+		show := isMobileOS(runtime.GOOS) || a.isCompactMobile(a.winW)
+		if !show {
+			_, py, inside := c.Root().PointerPosition()
+			show = inside && py < 60
+		}
 		top.Children(func() {
 			ui.Spacer(c)
 			if a.updates.whatsNewOpen {
@@ -330,6 +363,8 @@ func (a *App) editorOptionsFor(c *ui.Context, width float32, focus bool, d *docu
 		HideFrontmatter:    hasDB,
 		Column:             a.prefs.Column(),
 		FullWidth:          a.prefs.FullWidth(),
+		CompactMargins:     a.isCompactMobile(a.winW),
+		TouchMode:          isMobileOS(runtime.GOOS) || a.isCompactMobile(a.winW),
 		NoAutoPair:         a.prefs.NoAutoPair,
 		AutoSpace:          a.prefs.AutoSpace,
 		CopyPlainText:      a.prefs.CopyPlainText,

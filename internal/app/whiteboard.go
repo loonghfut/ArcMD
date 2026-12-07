@@ -293,6 +293,9 @@ func (a *App) documentCornerWidth(c *ui.Context, d *document, cardWidth float32)
 		})
 		return
 	}
+	if a.isCompactMobile(a.winW) {
+		return
+	}
 	row := ui.Row(c.Key("doc-corner")).Gap(2).AlignItems(ui.Center)
 	a.contextMenu(c, row, a.customToolbarContextMenu)
 	row.Children(func() {

@@ -67,6 +67,7 @@ type action struct {
 type palettePillMatch struct{}
 
 func (a *App) openPalette() {
+	a.exitMobileTouchEdit()
 	a.palette = palette{open: true}
 	// Other spaces' folders are read again for their documents' names,
 	// and the index takes in what changed since.
@@ -924,7 +925,12 @@ func (a *App) paletteView(c *ui.Context) {
 		return
 	}
 	winW, winH := c.Size()
-	width := min(float32(560), winW-80)
+	_, _, _, _, availW, availH := safeWindowBox(c)
+	margin := float32(80)
+	if availW < 480 {
+		margin = 24
+	}
+	width := min(float32(560), max(240, availW-margin))
 	var bounds ui.Rect
 	if p.pane != nil && p.pane.bounds.W > 0 {
 		bounds = p.pane.bounds
@@ -972,7 +978,7 @@ func (a *App) paletteView(c *ui.Context) {
 				ui.Text(c, empty).TextColor(t.TextMuted).Padding(10, 12)
 				return
 			}
-			ui.Scroll(c.Key("palette-results")).MaxHeight(max(80, winH-190)).MinHeight(0).Children(func() {
+			ui.Scroll(c.Key("palette-results")).MaxHeight(max(80, availH-190)).MinHeight(0).Children(func() {
 				for i, act := range res {
 					row := ui.Row(c.Key(i)).Gap(10).Padding(7, 12).Radius(7).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(act.title)
 					confirming := act.danger && p.confirm == act.title
@@ -1041,7 +1047,7 @@ func (a *App) paletteView(c *ui.Context) {
 		})
 	})
 	if bounds.W > 0 {
-		panel.Absolute().Left(min(max(20, bounds.X+(bounds.W-width-40)/2), winW-width-60)).Top(max(24, min(bounds.Y+46, winH-260)))
+		panel.Absolute().Left(min(max(20, bounds.X+(bounds.W-width-40)/2), max(20, winW-width-40))).Top(max(24, min(bounds.Y+46, max(24, winH-260))))
 	}
 }
 

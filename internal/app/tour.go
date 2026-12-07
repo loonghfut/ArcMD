@@ -401,14 +401,21 @@ func holeContour(path *ui.Path, r ui.Rect, radius float32) {
 func (a *App) tourCard(c *ui.Context, step tourStep, target ui.Rect, has bool, tl tourLook, first, fresh bool, w, h float32) {
 	t := &a.tour
 	th := documentTheme(a.paperDark)
-	card := ui.Themed(c.Key("tour-card"), th).Absolute().Width(tourCardWidth).Radius(18).
+	top, right, bottom, left, availW, availH := safeWindowBox(c)
+	cw := min(float32(tourCardWidth), max(240, availW-2*tourMargin))
+	card := ui.Themed(c.Key("tour-card"), th).Absolute().Width(cw).Radius(18).
 		Background(th.Background).Border(1, th.Border.Alpha(0.7)).
 		Shadow(0, 18, 48, 0, black.Alpha(0.3)).Clip().TransformOrigin(0.5, 0.5)
 	ch := card.LayoutBounds().H
 	if ch < 1 {
 		ch = 404 // before the first layout
 	}
-	x, y := tourPlace(target, has, tourCardWidth, ch, w, h)
+	ch = min(ch, max(240, availH-2*tourMargin))
+	relTarget := target
+	relTarget.X -= left
+	relTarget.Y -= top
+	rx, ry := tourPlace(relTarget, has, cw, ch, w-left-right, h-top-bottom)
+	x, y := left+rx, top+ry
 	if first {
 		card.Jump("left", x)
 		card.Jump("top", y)

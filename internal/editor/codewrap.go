@@ -190,6 +190,9 @@ func (e *Editor) handleCodeScrollInput(ev ui.InputEvent) bool {
 	if ev.Kind != ui.InputScroll {
 		return false
 	}
+	if ev.Mods&ui.Shift == 0 && abs32(ev.DY) > abs32(ev.DX) {
+		return false
+	}
 	delta := ev.DX
 	if delta == 0 && ev.Mods&ui.Shift != 0 {
 		delta = ev.DY

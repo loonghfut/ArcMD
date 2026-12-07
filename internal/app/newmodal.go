@@ -329,10 +329,17 @@ func (a *App) newModalView(c *ui.Context) {
 	if !m.open {
 		return
 	}
-	winW, winH := c.Size()
-	width := min(float32(520), max(float32(340), min(winW-48, winW*0.48)))
-	topPad := min(winH*0.29, max(float32(48), (winH-324)*0.46))
-	topPad = min(topPad, max(float32(36), winH-348))
+	top, right, bottom, left, availW, availH := safeWindowBox(c)
+	hPad := float32(24)
+	if availW < 440 {
+		hPad = 14
+	}
+	width := min(float32(520), max(min(float32(340), max(260, availW-2*hPad)), min(availW-2*hPad, availW*0.48)))
+	if a.isCompactMobile(availW) {
+		width = min(float32(520), max(260, availW-2*hPad))
+	}
+	topPad := min(availH*0.29, max(float32(48), (availH-324)*0.46))
+	topPad = min(topPad, max(float32(36), availH-348))
 	pal := quickModalColors(a.paperDark)
 	dt := documentTheme(a.paperDark)
 	const radius float32 = 22
@@ -340,14 +347,16 @@ func (a *App) newModalView(c *ui.Context) {
 	ui.DialogBase(c.Key("new-modal"), &m.open, func(backdrop, panel ui.Element) {
 		styleModalBackdrop(backdrop, c.Theme(), a.look)
 		backdrop.AlignItems(ui.Center).Justify(ui.Start).
-			Padding(topPad, 24, 24, 24)
+			Padding(top+topPad, right+hPad, bottom+24, left+hPad)
 		panel.Width(width).Background(ui.Transparent).Radius(radius).
-			Material(uiglass.Blur{Radius: 28}).
 			BorderWidth(1).BorderLinearGradient(quickModalRimGradient(pal)).
 			Shadow(0, 22, 48, -10, pal.shadow).
 			Draw(func(pt *ui.Painter, r ui.Rect) {
 				paintQuickModalGlass(pt, r, radius, pal)
 			}).Clip()
+		if a.useGlassBlur() {
+			panel.Material(uiglass.Blur{Radius: 28})
+		}
 		panel.Children(func() {
 			ui.Themed(c.Key("new-modal-theme"), dt).Width(width).Background(ui.Transparent).Children(func() {
 				items := a.newModalItems(m.dir, m.query)
@@ -412,7 +421,7 @@ func (a *App) newModalView(c *ui.Context) {
 					ui.Box(c).Height(1).Margin(0, 18).Background(pal.line)
 
 					// 2. Results list (padding 8px 10px, gap 3px, 42px rows, radius 11px, soft translucent active pill).
-					ui.Scroll(c.Key("new-modal-list")).MaxHeight(min(float32(340), max(120, winH-topPad-140))).MinHeight(0).Padding(8, 10).Children(func() {
+					ui.Scroll(c.Key("new-modal-list")).MaxHeight(min(float32(340), max(120, availH-topPad-140))).MinHeight(0).Padding(8, 10).Children(func() {
 						ui.Column(c).Gap(3).Children(func() {
 							for i, it := range items {
 								item := it

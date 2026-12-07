@@ -482,7 +482,7 @@ func (a *App) assetsDirNameView(c *ui.Context) {
 		return
 	}
 	a.spaceModal(c, "assets-dir-name", &m.open, func(t *ui.Theme) {
-		ui.Column(c.Key("assets-dir-name-body")).Width(380).Gap(12).Children(func() {
+		ui.Column(c.Key("assets-dir-name-body")).Width(modalBodyWidth(c, 380)).Gap(12).Children(func() {
 			ui.Text(c, i18n.T("自定义默认附件目录名")).FontSize(16).FontWeight(600)
 			ui.Text(c, fmt.Sprintf(i18n.T("修改「%s」在文档旁使用的默认附件目录名称（留空为 assets）。现有目录中的附件不会自动迁移。"), sp.Name)).
 				FontSize(12).TextColor(t.TextMuted)

@@ -70,6 +70,7 @@ const (
 
 // openSettings shows the settings on a tab.
 func (a *App) openSettings(tab string) {
+	a.exitMobileTouchEdit()
 	a.settingsOpen = true
 	a.settingsTab = tab
 	a.shortcutQuery = ""
@@ -104,10 +105,14 @@ func (a *App) settingsView(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	w, h := c.Size()
-	modalW := min(float32(800), max(float32(540), w-36))
-	modalH := min(float32(588), max(float32(400), h-40))
+	top, right, bottom, left, availW, availH := safeWindowBox(c)
+	modalW := min(float32(800), max(min(float32(540), max(280, availW-24)), availW-36))
+	if availW < 520 {
+		modalW = max(280, availW-20)
+	}
+	modalH := min(float32(588), max(min(float32(400), max(260, availH-24)), availH-40))
 	narrow := modalW < 640
+	topTabs := modalW < 520
 	navW := float32(204)
 	if narrow {
 		navW = 162
@@ -149,6 +154,7 @@ func (a *App) settingsView(c *ui.Context) {
 
 	ui.DialogBase(c.Key("settings"), &a.settingsOpen, func(backdrop, panel ui.Element) {
 		styleModalBackdrop(backdrop, t, a.look)
+		backdrop.Padding(top, right, bottom, left)
 
 		panel.Size(modalW, modalH).Radius(modalRadius).Background(pal.shellBg).
 			Shadow(0, 24, 64, -12, pal.shadow).
@@ -164,79 +170,137 @@ func (a *App) settingsView(c *ui.Context) {
 			Transition(modalTransition)
 
 		panel.Children(func() {
-			ui.Row(c.Key("settings-body")).Fill().Gap(0).AlignItems(ui.Stretch).Children(func() {
-				// Left neutral navigation rail. Top header matches right sticky header
-				// height (8px inset + 54px bar = 62px) so RoleTabList aligns cleanly
-				// with the right-hand scrollable viewport.
-				ui.Column(c.Key("settings-rail")).Width(navW).AlignItems(ui.Stretch).Children(func() {
-					ui.Row(c.Key("settings-rail-head")).Height(62).Padding(8, 14, 0, 20).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, i18n.T("设置")).FontSize(15).FontWeight(600).TextColor(pal.navActiveText).SingleLine()
-					})
-
-					ui.Column(c.Key("settings-tabs")).Grow(1).Padding(4, 10, 14, 10).Gap(2).
-						Role(ui.RoleTabList).Label(i18n.T("设置")).FocusGroup(ui.Vertical).Children(func() {
-						for gi, grp := range navGroups {
-							topPad := float32(14)
-							if gi == 0 {
-								topPad = 2
-							}
-							ui.Text(c, grp.heading).FontSize(11).FontWeight(500).TextColor(pal.navGroupInk).
-								Padding(topPad, 10, 4, 10).SingleLine()
-
-							for _, tab := range grp.items {
-								on := a.settingsTab == tab.id
-								row := ui.Row(c.Key("settings-tab-"+tab.id)).Height(36).Padding(0, 10, 0, 6).Gap(9).Radius(10).
-									AlignItems(ui.Center).Cursor(ui.CursorPointer).Focusable().
-									Role(ui.RoleTab).Label(tab.label).Selected(on)
-								switch {
-								case on:
-									row.Background(pal.navActiveBg)
-									if !pal.dark {
-										row.Shadow(0, 1, 3, 0, pal.navIconTileShad)
+			var body ui.Element
+			if topTabs {
+				body = ui.Column(c.Key("settings-body")).Fill().Gap(0).AlignItems(ui.Stretch)
+			} else {
+				body = ui.Row(c.Key("settings-body")).Fill().Gap(0).AlignItems(ui.Stretch)
+			}
+			body.Children(func() {
+				if topTabs {
+					ui.Column(c.Key("settings-rail")).AlignItems(ui.Stretch).Padding(10, 12, 4, 12).Gap(8).Children(func() {
+						ui.Text(c, i18n.T("设置")).FontSize(15).FontWeight(600).TextColor(pal.navActiveText).PaddingX(4).SingleLine()
+						ui.ScrollHorizontal(c.Key("settings-tabs")).Children(func() {
+							ui.Row(c.Key("settings-tabs-row")).Gap(6).AlignItems(ui.Center).
+								Role(ui.RoleTabList).Label(i18n.T("设置")).FocusGroup(ui.Horizontal).Children(func() {
+								for _, grp := range navGroups {
+									for _, tab := range grp.items {
+										on := a.settingsTab == tab.id
+										pill := ui.Row(c.Key("settings-tab-"+tab.id)).Height(32).Padding(0, 10, 0, 8).Gap(6).Radius(9).
+											AlignItems(ui.Center).Cursor(ui.CursorPointer).Focusable().
+											Role(ui.RoleTab).Label(tab.label).Selected(on).Shrink(0)
+										switch {
+										case on:
+											pill.Background(pal.navActiveBg)
+											if !pal.dark {
+												pill.Shadow(0, 1, 3, 0, pal.navIconTileShad)
+											}
+										case pill.Hovered():
+											pill.Background(pal.navHoverBg)
+										}
+										pill.Children(func() {
+											icCol := pal.navIcon
+											txtCol := pal.navText
+											if on {
+												icCol = pal.navActiveIcon
+												txtCol = pal.navActiveText
+											}
+											ui.Icon(c, settingsIcons[tab.icon]).FontSize(14).TextColor(icCol)
+											lbl := ui.Text(c, tab.label).FontSize(13).SingleLine().TextColor(txtCol)
+											if on {
+												lbl.FontWeight(600)
+											} else {
+												lbl.FontWeight(500)
+											}
+										})
+										if pill.Clicked() {
+											a.settingsTab = tab.id
+										}
 									}
-								case row.Hovered():
-									row.Background(pal.navHoverBg)
 								}
-								row.Children(func() {
-									tile := ui.Box(c).Size(26, 26).Radius(7).Center().Shrink(0)
-									icCol := pal.navIcon
-									if on {
-										tile.Background(pal.navIconTileBg).Border(1, pal.navIconTileRim).
-											Shadow(0, 1, 2, 0, pal.navIconTileShad)
-										icCol = pal.navActiveIcon
+							})
+						})
+					})
+				} else {
+					// Left neutral navigation rail. Top header matches right sticky header
+					// height (8px inset + 54px bar = 62px) so RoleTabList aligns cleanly
+					// with the right-hand scrollable viewport.
+					ui.Column(c.Key("settings-rail")).Width(navW).AlignItems(ui.Stretch).Children(func() {
+						ui.Row(c.Key("settings-rail-head")).Height(62).Padding(8, 14, 0, 20).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, i18n.T("设置")).FontSize(15).FontWeight(600).TextColor(pal.navActiveText).SingleLine()
+						})
+
+						ui.Column(c.Key("settings-tabs")).Grow(1).Padding(4, 10, 14, 10).Gap(2).
+							Role(ui.RoleTabList).Label(i18n.T("设置")).FocusGroup(ui.Vertical).Children(func() {
+							for gi, grp := range navGroups {
+								topPad := float32(14)
+								if gi == 0 {
+									topPad = 2
+								}
+								ui.Text(c, grp.heading).FontSize(11).FontWeight(500).TextColor(pal.navGroupInk).
+									Padding(topPad, 10, 4, 10).SingleLine()
+
+								for _, tab := range grp.items {
+									on := a.settingsTab == tab.id
+									row := ui.Row(c.Key("settings-tab-"+tab.id)).Height(36).Padding(0, 10, 0, 6).Gap(9).Radius(10).
+										AlignItems(ui.Center).Cursor(ui.CursorPointer).Focusable().
+										Role(ui.RoleTab).Label(tab.label).Selected(on)
+									switch {
+									case on:
+										row.Background(pal.navActiveBg)
+										if !pal.dark {
+											row.Shadow(0, 1, 3, 0, pal.navIconTileShad)
+										}
+									case row.Hovered():
+										row.Background(pal.navHoverBg)
 									}
-									tile.Children(func() {
-										ui.Icon(c, settingsIcons[tab.icon]).FontSize(14.5).TextColor(icCol)
+									row.Children(func() {
+										tile := ui.Box(c).Size(26, 26).Radius(7).Center().Shrink(0)
+										icCol := pal.navIcon
+										if on {
+											tile.Background(pal.navIconTileBg).Border(1, pal.navIconTileRim).
+												Shadow(0, 1, 2, 0, pal.navIconTileShad)
+											icCol = pal.navActiveIcon
+										}
+										tile.Children(func() {
+											ui.Icon(c, settingsIcons[tab.icon]).FontSize(14.5).TextColor(icCol)
+										})
+										txtCol := pal.navText
+										lbl := ui.Text(c, tab.label).FontSize(13.5).SingleLine()
+										if on {
+											txtCol = pal.navActiveText
+											lbl.FontWeight(600)
+										} else {
+											lbl.FontWeight(500)
+										}
+										lbl.TextColor(txtCol)
 									})
-									txtCol := pal.navText
-									lbl := ui.Text(c, tab.label).FontSize(13.5).SingleLine()
-									if on {
-										txtCol = pal.navActiveText
-										lbl.FontWeight(600)
-									} else {
-										lbl.FontWeight(500)
+									if row.Clicked() {
+										a.settingsTab = tab.id
 									}
-									lbl.TextColor(txtCol)
-								})
-								if row.Clicked() {
-									a.settingsTab = tab.id
 								}
 							}
-						}
+						})
 					})
-				})
+				}
 
 				// Right inset pure white / deep obsidian sheet (warm ivory paper on About).
 				sheetBg := pal.sheetBg
 				if a.settingsTab == tabAbout {
 					sheetBg = pal.aboutPaperBg
 				}
-				ui.Box(c.Key("settings-inset")).Grow(1).MinWidth(0).Padding(8, 8, 8, 0).Children(func() {
+				insetLeft := float32(0)
+				if topTabs {
+					insetLeft = 8
+				}
+				ui.Box(c.Key("settings-inset")).Grow(1).MinWidth(0).MinHeight(0).Padding(8, 8, 8, insetLeft).Children(func() {
 					ui.Themed(c.Key("settings-canvas"), contentTheme).Fill().Radius(12).
 						Background(sheetBg).Border(1, pal.sheetBorder).
 						Shadow(0, 1, 3, 0, pal.sheetShadow).Clip().Children(func() {
 						padH := float32(28)
-						if narrow {
+						if topTabs {
+							padH = 14
+						} else if narrow {
 							padH = 18
 						}
 						sheet := ui.Column(c.Key("settings-sheet")).Fill().Gap(0)

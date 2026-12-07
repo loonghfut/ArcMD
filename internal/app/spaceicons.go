@@ -125,9 +125,11 @@ func (f *spaceForm) openIconPicker() {
 // iconPicker is anchored above the space switcher, or below a new draft's icon.
 func (a *App) iconPicker(c *ui.Context, f *spaceForm, anchor ui.Element) {
 	fill, _, rim := spaceEditorSurface(f.theme, c.Theme().Dark)
+	_, _, _, _, availW, _ := safeWindowBox(c)
+	w := min(float32(pickerW), max(220, availW-16))
 	ui.Overlay(c, func() {
 		pop := ui.PopoverBase(c.Key("space-icons"), anchor, &f.iconsOpen, func(panel ui.Element) {
-			panel.Width(pickerW).Height(310).Padding(10, 10, 8, 10).Radius(18).
+			panel.Width(w).Height(310).Padding(10, 10, 8, 10).Radius(18).AttachEdgeMargin(8).
 				LinearGradient(fill).Border(0.5, rim).Shadow(0, 8, 24, 0, black.Alpha(0.20)).
 				Role(ui.RoleDialog).Label(i18n.T("选择空间图标"))
 			if f.id != "" {

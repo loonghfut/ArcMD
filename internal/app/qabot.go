@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"runtime"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
@@ -26,7 +27,11 @@ func qaGhostAvatar(c *ui.Context, s *qaBotState) ui.Element {
 		s.initialized = true
 	}
 	reduced := c.Preferences().ReduceMotion
-	px, py, inside := c.Root().PointerPosition()
+	var px, py float32
+	var inside bool
+	if !isMobileOS(runtime.GOOS) {
+		px, py, inside = c.Root().PointerPosition()
+	}
 	box := ui.Box(c.Key("qa-ghost-avatar")).Size(qaBotSize, qaBotSize).Shrink(0).Radius(8).
 		Focusable().Role(ui.RoleButton).Label(i18n.T("小幽灵，点击跳跃")).Cursor(ui.CursorPointer)
 	if box.Focused() {

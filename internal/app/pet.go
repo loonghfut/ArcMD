@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"runtime"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/editor"
@@ -144,6 +145,9 @@ var petPokePhrases = []string{
 }
 
 func (a *App) petEnabled() bool {
+	if isMobileOS(runtime.GOOS) || a.mobileUI {
+		return false
+	}
 	return a.prefs == nil || !a.prefs.PetHidden
 }
 

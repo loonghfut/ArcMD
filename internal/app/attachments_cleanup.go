@@ -513,7 +513,7 @@ func (a *App) attachmentCleanupView(c *ui.Context) {
 		return
 	}
 	a.spaceModal(c, "attachment-cleanup", &m.open, func(t *ui.Theme) {
-		ui.Column(c).Width(520).Gap(12).Children(func() {
+		ui.Column(c).Width(modalBodyWidth(c, 520)).Gap(12).Children(func() {
 			var totalSize, selectedSize int64
 			var selectedCount int
 			for _, it := range m.items {

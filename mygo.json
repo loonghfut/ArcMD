@@ -66,6 +66,10 @@
       "arch": ["hicolor-icon-theme", "poppler-glib"]
     }
   },
+  "android": {
+    "minSdk": 26,
+    "splash": "#1F2023"
+  },
   "updates": {
     "publicKey": "5WSm8Z4W2nF//KbuHmHZjP1uR8RC7vvS/xApNVO5nWc=",
     "github": "Ciao1019/ArcMD"

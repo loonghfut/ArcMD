@@ -295,6 +295,7 @@ func (a *App) favoriteTile(c *ui.Context, i int, f space.Favorite, g favoriteGri
 	}
 	if tile.Clicked() {
 		a.openFavorite(f)
+		a.closeMobileDrawer()
 	}
 	return dragging
 }

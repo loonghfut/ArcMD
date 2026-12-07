@@ -482,9 +482,11 @@ func (a *App) libraryPlugins(c *ui.Context) {
 			ui.Text(c, i18n.T("损毁的插件")).FontSize(12).FontWeight(600).TextColor(t.Danger).Padding(6, 4, 0, 4)
 			for _, b := range a.brokenPlugins {
 				card := ui.Column(c.Key("broken-"+filepath.Base(b.Dir))).Padding(10, 12).Gap(4).Radius(14).
-					Material(uiglass.Blur{Radius: 16}).
 					Shadow(0, 6, 18, -4, pluginCardShadow(t)).
 					Border(1, t.Danger.Alpha(0.35))
+				if a.useGlassBlur() {
+					card.Material(uiglass.Blur{Radius: 16})
+				}
 				card.Draw(func(pt *ui.Painter, r ui.Rect) { paintPluginGlassCard(pt, t, r, 14) })
 				card.Children(func() {
 					ui.Text(c, filepath.Base(b.Dir)).FontSize(13).FontWeight(600).TextColor(ink.Alpha(0.88))
@@ -512,12 +514,14 @@ func (a *App) libraryPlugins(c *ui.Context) {
 	})
 }
 
-func pluginGlassCard(c *ui.Context, key string) ui.Element {
+func (a *App) pluginGlassCard(c *ui.Context, key string) ui.Element {
 	t := c.Theme()
 	card := ui.Column(c.Key(key)).Padding(12, 13).Gap(9).Radius(14).
-		Material(uiglass.Blur{Radius: 18}).
 		BorderWidth(1).BorderLinearGradient(pluginCardRimGradient(t)).
 		Shadow(0, 6, 18, -4, pluginCardShadow(t))
+	if a.useGlassBlur() {
+		card.Material(uiglass.Blur{Radius: 18})
+	}
 	card.Draw(func(pt *ui.Painter, r ui.Rect) {
 		paintPluginGlassCard(pt, t, r, 14)
 	})
@@ -566,7 +570,7 @@ func (a *App) installedPluginCard(c *ui.Context, p *plugin.Installed) {
 	name := i18n.T(m.Name)
 	st := a.pluginRunState(m.ID)
 
-	pluginGlassCard(c, "installed-"+m.ID).Children(func() {
+	a.pluginGlassCard(c, "installed-"+m.ID).Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			iconCol := ink.Alpha(0.45)
 			if p.Enabled {
@@ -668,7 +672,7 @@ func (a *App) catalogPluginCardView(c *ui.Context, id, rawName, version, author,
 	ink := libraryInk(c.Theme())
 	name := i18n.T(rawName)
 
-	pluginGlassCard(c, "catalog-"+id).Children(func() {
+	a.pluginGlassCard(c, "catalog-"+id).Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			pluginGlassIconTile(c, pluginIconSVG(icon), c.Theme().Accent)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(1.5).Children(func() {
@@ -1029,8 +1033,10 @@ func (a *App) pluginInstallConfirmView(c *ui.Context) {
 	}
 	m := st.manifest
 	name := i18n.T(m.Name)
+	_, _, _, _, availW, _ := safeWindowBox(c)
+	_ = availW
 	a.spaceModal(c, "plugin-install-confirm", &st.open, func(t *ui.Theme) {
-		ui.Column(c.Key("plugin-install-body")).Width(420).Gap(14).Children(func() {
+		ui.Column(c.Key("plugin-install-body")).Width(modalBodyWidth(c, 420)).Gap(14).Children(func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(36, 36).Shrink(0).Radius(9).Center().Background(t.Accent.Alpha(0.14)).Children(func() {
 					ui.Icon(c, pluginIconSVG(m.Icon)).FontSize(18).TextColor(t.Accent)
@@ -1098,13 +1104,12 @@ func (a *App) pluginSettingsView(c *ui.Context) {
 		ss.open = false
 		return
 	}
-	w, h := c.Size()
 	m := p.Manifest
 	name := i18n.T(m.Name)
 	st := a.pluginRunState(m.ID)
 
 	a.spaceModal(c, "plugin-settings-"+m.ID, &ss.open, func(t *ui.Theme) {
-		ui.Column(c.Key("plugin-settings-body")).Size(min(540, w-t.Space(20)), min(560, h-t.Space(20))).Gap(12).Children(func() {
+		ui.Column(c.Key("plugin-settings-body")).Size(modalBodyWidth(c, 540), modalBodyHeight(c, 560)).Gap(12).Children(func() {
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(32, 32).Shrink(0).Radius(8).Center().Background(t.Accent.Alpha(0.14)).Children(func() {
 					ui.Icon(c, pluginIconSVG(m.Icon)).FontSize(16).TextColor(t.Accent)
@@ -1415,9 +1420,8 @@ func (a *App) pluginMarkdownView(c *ui.Context) {
 	if !sh.open {
 		return
 	}
-	w, h := c.Size()
 	a.spaceModal(c, "plugin-sheet", &sh.open, func(t *ui.Theme) {
-		ui.Column(c.Key("plugin-sheet-body")).Size(min(600, w-t.Space(20)), min(500, h-t.Space(20))).Gap(12).Children(func() {
+		ui.Column(c.Key("plugin-sheet-body")).Size(modalBodyWidth(c, 600), modalBodyHeight(c, 500)).Gap(12).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, i18n.T(sh.title)).FontSize(16).FontWeight(600).Grow(1)
 				if iconButton(c, "close", iconX, i18n.T("关闭"), i18n.T("关闭"), false).Size(28, 28).Clicked() {

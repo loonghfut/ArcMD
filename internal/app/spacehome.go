@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -587,8 +588,12 @@ func (a *App) spaceHomeView(c *ui.Context, sp *space.Space, cardWidth float32) {
 		padX = 24
 		padTop = 22
 	}
+	if cardWidth < mobilePhoneWidth {
+		padX = 14
+		padTop = 14
+	}
 	innerMaxW := float32(960)
-	contentW := min(innerMaxW, max(280, cardWidth-2*padX))
+	contentW := min(innerMaxW, max(min(float32(280), max(200, cardWidth-2*padX)), cardWidth-2*padX))
 
 	root := ui.Scroll(c.Key("space-desk-scroll")).Grow(1).MinHeight(0).
 		TrackScroll(&h.scroll).Background(pal.deskBg)
@@ -729,13 +734,17 @@ func (a *App) renderActionMorphOverlay(c *ui.Context, sp *space.Space, slot ui.E
 		h.submitPending = false
 	}
 
+	_, _, _, _, availW, _ := safeWindowBox(c)
+	menuW := min(float32(homeMorphMenuW), max(220, availW-24))
+	compW := min(float32(homeMorphComposerW), max(240, availW-24))
+
 	switch h.morphView {
 	case homeMorphMenu:
-		targetW = homeMorphMenuW
+		targetW = menuW
 		targetH = 48 + float32(len(actions))*54 + 8
 		radius = 22
 	case homeMorphComposer:
-		targetW = homeMorphComposerW
+		targetW = compW
 		fieldH := float32(42)
 		if activeSpec.multiline {
 			fieldH = float32(activeSpec.lines)*22 + 20
@@ -770,12 +779,14 @@ func (a *App) renderActionMorphOverlay(c *ui.Context, sp *space.Space, slot ui.E
 		default:
 			r := radius
 			surface.Background(ui.Transparent).
-				Material(uiglass.Blur{Radius: 28}).
 				Border(1, pal.morphCardBorder).
 				Shadow(0, 20, 48, -4, pal.morphCardShadow).
 				Draw(func(p *ui.Painter, box ui.Rect) {
 					paintSpaceDeskPopoverGlass(p, box, r, pal)
 				})
+			if a.useGlassBlur() {
+				surface.Material(uiglass.Blur{Radius: 28})
+			}
 		}
 
 		// Dismiss open Menu or Composer on outside pointer press.
@@ -955,7 +966,7 @@ func (a *App) renderActionMorphOverlay(c *ui.Context, sp *space.Space, slot ui.E
 
 				ui.Themed(c.Key("morph-comp-theme"), compTheme).Background(ui.Transparent).Children(func() {
 					comp := ui.Column(c.Key(fmt.Sprintf("morph-comp-%d", activeSpec.id))).
-						Width(homeMorphComposerW).Padding(12, 14, 14, 14).Translate(shakeX, 0)
+						Width(compW).Padding(12, 14, 14, 14).Translate(shakeX, 0)
 					comp.Children(func() {
 						// 1. Header: Back + Title + Close
 						ui.Row(c.Key("comp-head")).Height(30).Margin(0, 0, 8, 0).
@@ -1052,7 +1063,7 @@ func (a *App) renderActionMorphOverlay(c *ui.Context, sp *space.Space, slot ui.E
 						if n := len(activeSpec.choices); n > 0 {
 							ui.Column(c.Key("comp-choices")).Margin(10, 0, 0, 0).Gap(5).Children(func() {
 								ui.Text(c, activeSpec.choiceTitle).FontSize(12).FontWeight(500).TextColor(pal.faint)
-								trackW := float32(homeMorphComposerW - 28)
+								trackW := compW - 28
 								segW := (trackW - 6) / float32(n)
 								track := ui.Row(c.Key("choice-track")).Width(trackW).Height(34).Padding(3).
 									Radius(17).Background(pal.morphTrackBg).
@@ -1494,14 +1505,16 @@ func (a *App) renderCapsuleBarChart(c *ui.Context, vals []int, dates []time.Time
 
 	chart := ui.Box(c.Key(fmt.Sprintf("bar-chart-%d", n))).WidthPercent(100).Height(plotH + xAxisH).
 		Role(ui.RoleImage).Label(i18n.T("按日更新的文档数"))
-	px, py, inside := chart.PointerPosition()
 	hoverIdx := -1
-	if inside {
-		b := chart.LayoutBounds()
-		plotW := max(40, b.W-rightAxisW)
-		localX, localY := px, py
-		if localX >= 0 && localX <= plotW && localY >= 0 && localY <= plotH {
-			hoverIdx = min(n-1, max(0, int((localX/plotW)*float32(n))))
+	if !compact && !isMobileOS(runtime.GOOS) {
+		px, py, inside := chart.PointerPosition()
+		if inside {
+			b := chart.LayoutBounds()
+			plotW := max(40, b.W-rightAxisW)
+			localX, localY := px, py
+			if localX >= 0 && localX <= plotW && localY >= 0 && localY <= plotH {
+				hoverIdx = min(n-1, max(0, int((localX/plotW)*float32(n))))
+			}
 		}
 	}
 	h.hoverBarIdx = hoverIdx
@@ -1615,19 +1628,21 @@ func (a *App) renderHalfYearCalendar(c *ui.Context, data spaceHomeData, pal spac
 
 	calBox := ui.Box(c.Key("half-year-cal")).WidthPercent(100).Height(monthTrackH + gridH).
 		Role(ui.RoleImage).Label(i18n.T("文档更新日历"))
-	px, py, inside := calBox.PointerPosition()
 	hoverCell := -1
-	if inside {
-		b := calBox.LayoutBounds()
-		gx := px - leftLabelW
-		gy := py - monthTrackH
-		gridW := max(60, b.W-leftLabelW)
-		if gx >= 0 && gx <= gridW && gy >= 0 && gy <= gridH {
-			col := min(25, max(0, int((gx/gridW)*26)))
-			row := min(6, max(0, int((gy/gridH)*7)))
-			idx := col*7 + row
-			if idx >= 0 && idx < len(data.calCells) && !data.calCells[idx].isFuture {
-				hoverCell = idx
+	if !compact && !isMobileOS(runtime.GOOS) {
+		px, py, inside := calBox.PointerPosition()
+		if inside {
+			b := calBox.LayoutBounds()
+			gx := px - leftLabelW
+			gy := py - monthTrackH
+			gridW := max(60, b.W-leftLabelW)
+			if gx >= 0 && gx <= gridW && gy >= 0 && gy <= gridH {
+				col := min(25, max(0, int((gx/gridW)*26)))
+				row := min(6, max(0, int((gy/gridH)*7)))
+				idx := col*7 + row
+				if idx >= 0 && idx < len(data.calCells) && !data.calCells[idx].isFuture {
+					hoverCell = idx
+				}
 			}
 		}
 	}
@@ -1787,7 +1802,6 @@ func (a *App) renderDeskFooter(c *ui.Context, sp *space.Space, data spaceHomeDat
 			ui.PopoverBase(c.Key("home-unlinked-pop"), unlinkedBtn, &h.unlinkedOpen, func(panel ui.Element) {
 				panel.Width(304).Padding(12).Radius(12).
 					Background(ui.Transparent).
-					Material(uiglass.Blur{Radius: 26}).
 					Border(1, pal.morphCardBorder).
 					Shadow(0, 12, 32, 0, pal.morphCardShadow).
 					AttachTo(unlinkedBtn, ui.AnchorTopRight, ui.AnchorBottomRight).Margin(0, 0, 8, 0).
@@ -1795,6 +1809,9 @@ func (a *App) renderDeskFooter(c *ui.Context, sp *space.Space, data spaceHomeDat
 					Draw(func(p *ui.Painter, r ui.Rect) {
 						paintSpaceDeskPopoverGlass(p, r, 12, pal)
 					})
+				if a.useGlassBlur() {
+					panel.Material(uiglass.Blur{Radius: 26})
+				}
 				panel.Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Margin(0, 0, 8, 0).Children(func() {
 						ui.Text(c, i18n.T("尚未创建文档的双链")).FontSize(12.5).FontWeight(650).TextColor(pal.ink)

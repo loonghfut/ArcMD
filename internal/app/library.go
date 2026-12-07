@@ -2,6 +2,7 @@ package app
 
 import (
 	"path"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -169,6 +170,7 @@ func (a *App) dropInLibrary(d cardDragged, dst *space.Space, dir string) {
 // openLibrary shows the library on page.
 func (a *App) openLibrary(page libraryPage) {
 	a.finishSpaceEdit()
+	a.exitMobileTouchEdit()
 	l := &a.library
 	if !l.open {
 		l.frames = 0
@@ -239,6 +241,9 @@ func (a *App) openPlugins() { a.openLibrary(libPlugins) }
 // sideways when they do not fit).
 func (a *App) libraryWidth(window float32) float32 {
 	base := float32(libraryRail + libraryList)
+	if window > 0 && a.isCompactMobile(window) {
+		return max(260, window-8)
+	}
 	if a.library.page != libSpaces {
 		return base
 	}
@@ -265,18 +270,28 @@ func (a *App) libraryView(c *ui.Context, width float32) {
 			a.closeLibrary()
 		}
 	}
-	row := ui.Row(c.Key("library")).Width(width).Grow(1).AlignItems(ui.Stretch)
+	compact := width < 460
+	var root ui.Element
+	if compact {
+		root = ui.Column(c.Key("library")).Width(width).Grow(1).AlignItems(ui.Stretch)
+	} else {
+		root = ui.Row(c.Key("library")).Width(width).Grow(1).AlignItems(ui.Stretch)
+	}
 	// It slides in from a little to the left, as Arc's.
 	pose := ui.Pose{}
 	if l.frames == 0 {
 		pose = ui.Pose{X: -librarySlide, Fade: 1}
 	}
-	row.AnimatePose(pose, ui.Animation{Duration: librarySlideIn, Ease: ui.EaseOut})
+	root.AnimatePose(pose, ui.Animation{Duration: librarySlideIn, Ease: ui.EaseOut})
 	if l.frames++; l.frames == 1 {
 		c.AnimationFrame()
 	}
-	row.Children(func() {
-		a.libraryRail(c)
+	root.Children(func() {
+		if compact {
+			a.libraryTopStrip(c)
+		} else {
+			a.libraryRail(c)
+		}
 		ui.Column(c.Key("library-page")).Grow(1).MinWidth(0).Children(func() {
 			switch l.page {
 			case libSpaces:
@@ -287,6 +302,51 @@ func (a *App) libraryView(c *ui.Context, width float32) {
 				a.libraryTrash(c)
 			}
 		})
+	})
+}
+
+func (a *App) libraryTopStrip(c *ui.Context) {
+	t := c.Theme()
+	ink := libraryInk(t)
+	bar := ui.Row(c.Key("library-top-strip")).Height(48).PaddingX(8).Gap(6).AlignItems(ui.Center)
+	bar.Draw(func(p *ui.Painter, r ui.Rect) {
+		p.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, ink.Alpha(0.09), 0)
+	})
+	bar.Children(func() {
+		back := ui.Box(c.Key("library-back")).Size(32, 32).Radius(8).Center().Cursor(ui.CursorPointer).
+			Focusable().Role(ui.RoleButton).Label(i18n.T("退出资料库")).Tooltip(i18n.T("退出资料库 (Esc)"))
+		if back.Hovered() {
+			back.Background(hoverFill(t))
+		}
+		back.Children(func() { ui.Icon(c, iconBack).FontSize(15).TextColor(ink.Alpha(0.72)) })
+		if back.Clicked() {
+			a.closeLibrary()
+		}
+		for _, pg := range libraryPages {
+			pg := pg
+			title := i18n.T(pg.title)
+			chosen := a.library.page == pg.page
+			tab := ui.Row(c.Key("page:" + title)).Grow(1).Basis(0).MinWidth(0).Height(32).PaddingX(8).Gap(5).Radius(8).
+				Center().Cursor(ui.CursorPointer).Focusable().Role(ui.RoleTab).Label(title).Selected(chosen)
+			if chosen {
+				tab.Background(ink.Alpha(0.08))
+			} else if tab.Hovered() {
+				tab.Background(ink.Alpha(0.04))
+			}
+			tab.Children(func() {
+				glyph := ink.Alpha(0.6)
+				alpha := float32(0.65)
+				if chosen {
+					glyph = t.Accent
+					alpha = 0.9
+				}
+				ui.Icon(c, pg.icon).FontSize(15).TextColor(glyph).Shrink(0)
+				ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(ink.Alpha(alpha)).SingleLine().Shrink(1).MinWidth(0)
+			})
+			if tab.Clicked() && !chosen {
+				a.openLibrary(pg.page)
+			}
+		}
 	})
 }
 
@@ -512,7 +572,7 @@ func (a *App) spaceCard(c *ui.Context, s *space.Space, moved bool) ui.Element {
 			spaceGlyph(c, s.Icon, s.Symbol, s.Name, 15, t.Accent)
 			ui.Text(c, s.Name).FontWeight(650).SingleLine().Grow(1).MinWidth(0)
 			edit := iconButton(c, "edit", iconPalette, i18n.T("编辑空间"), i18n.T("编辑空间"), false).Size(26, 26)
-			edit.Opacity(map[bool]float32{true: 1, false: 0}[hovered || edit.Hovered()])
+			edit.Opacity(map[bool]float32{true: 1, false: 0}[hovered || edit.Hovered() || isMobileOS(runtime.GOOS) || a.isMobileDrawerMode()])
 			if edit.Clicked() {
 				a.closeLibrary()
 				a.editSpace(s)
@@ -522,6 +582,7 @@ func (a *App) spaceCard(c *ui.Context, s *space.Space, moved bool) ui.Element {
 			a.switchSpace(s.ID)
 			if a.state.ActiveSpace() == s {
 				a.closeLibrary()
+				a.closeMobileDrawer()
 			}
 		}
 		body := ui.Scroll(c.Key("body")).Grow(1).MinHeight(0).Gap(1)
@@ -707,6 +768,7 @@ func (a *App) cardDoc(c *ui.Context, s *space.Space, n *vault.Node, depth int) {
 		}
 		a.open(rel)
 		a.closeLibrary()
+		a.closeMobileDrawer()
 	}
 }
 

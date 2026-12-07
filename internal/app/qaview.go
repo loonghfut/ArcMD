@@ -11,6 +11,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/agent"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
+	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacefs"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
@@ -181,12 +182,15 @@ var qaSelectionQuickActions = []qaQuickAction{
 	{kind: "summarize", label: "总结", icon: iconAlignJustify},
 }
 
-// qaPanel is the assistant panel right of the document: its header level
-// with the toolbar, a card with the conversation and the composer.
-// It slides open as the sidebar does.
+// qaPanel is the assistant panel right of the document on wide screens, or a
+// SafeArea-aware overlay sheet on compact phones.
 func (a *App) qaPanel(c *ui.Context, targetW float32) {
 	t := c.Theme()
 	sp := a.state.ActiveSpace()
+	if a.isCompactMobile(a.winW) {
+		a.qaMobileOverlay(c, t, sp)
+		return
+	}
 	col := ui.Column(c.Key("qa-dock")).Shrink(0).Clip()
 	w := a.qa.shown
 	col.Width(w).Hidden(w < 0.5).Children(func() {
@@ -225,6 +229,60 @@ func (a *App) qaPanel(c *ui.Context, targetW float32) {
 				}
 			})
 			ui.Column(c.Key("qa-card")).Grow(1).MinHeight(0).Radius(10).Background(glass(t)).
+				Border(1, t.Border.Alpha(0.35)).Clip().Children(func() { a.qaBody(c, sp.ID, sp.Name, s) })
+		})
+	})
+}
+
+func (a *App) qaMobileOverlay(c *ui.Context, t *ui.Theme, sp *space.Space) {
+	open := a.qa.open && sp != nil && (!a.spaceForm.open || a.spaceForm.id != "")
+	ui.Overlay(c, func() {
+		root := ui.Box(c.Key("qa-mobile")).Fill().PassThrough()
+		v := root.Animate("in", b2f(open), 200*time.Millisecond)
+		if !open && v < 0.01 || sp == nil {
+			root.Hidden(true)
+			return
+		}
+		top, right, bottom, left, availW, availH := safeWindowBox(c)
+		scrim := ui.Box(c.Key("qa-mobile-scrim")).Fill().
+			Background(modalScrim(t.Dark).Alpha(v))
+		if !open {
+			scrim.PassThrough()
+		} else if scrim.Clicked() {
+			a.qa.open = false
+		}
+		panelW := min(float32(440), max(260, availW-12))
+		panelH := max(260, availH-12)
+		look := a.look
+		panel := ui.Column(c.Key("qa")).Absolute().
+			Right(right+6).Top(top+6).Width(panelW).Height(panelH).
+			Radius(14).Background(look.opaqueTop()).
+			Border(1, t.Border.Alpha(0.5)).
+			Draw(func(p *ui.Painter, r ui.Rect) { look.paint(p, r, 14, false) }).
+			Shadow(0, 12, 36, 0, black.Alpha(0.32*v)).
+			Translate((panelW+right+18)*(1-v), 0).Clip()
+		_ = left
+		_ = bottom
+		panel.Children(func() {
+			s := a.qaSession(sp.ID)
+			header := ui.Row(c.Key("qa-head")).Height(48).Padding(0, 8, 0, 12).Gap(6).AlignItems(ui.Center)
+			header.Children(func() {
+				headIcon := iconSparkles
+				if a.qaMode() == agent.ModeAsk {
+					headIcon = iconAsk
+				}
+				ui.Icon(c, headIcon).FontSize(15).TextColor(t.Text.Alpha(0.72)).IgnoreInput(true)
+				ui.Text(c, i18n.T("助手")).FontWeight(600).NoWrap().IgnoreInput(true)
+				ui.Text(c, sp.Name).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0).IgnoreInput(true)
+				ui.Spacer(c)
+				if iconButton(c, "qa-new", iconNewChat, i18n.T("新对话"), i18n.T("新对话"), len(s.turns) == 0).Clicked() {
+					a.clearQA()
+				}
+				if iconButton(c, "qa-close", iconX, i18n.T("关闭助手"), a.withKey(i18n.T("关闭助手"), "ask"), false).Clicked() {
+					a.qa.open = false
+				}
+			})
+			ui.Column(c.Key("qa-card")).Grow(1).MinHeight(0).Margin(0, 6, 6, 6).Radius(10).Background(glass(t)).
 				Border(1, t.Border.Alpha(0.35)).Clip().Children(func() { a.qaBody(c, sp.ID, sp.Name, s) })
 		})
 	})

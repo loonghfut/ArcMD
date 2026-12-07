@@ -98,6 +98,11 @@ func (a *App) moreMenu(c *ui.Context) {
 
 	pg := a.pageStyle(t.Dark)
 	pal := moreMenuColors(t, pg)
+	winW, _ := c.Size()
+	_, safeR, _, safeL := c.SafeArea()
+	availW := max(240, winW-safeL-safeR)
+	menuW := min(moreMenuWidth, max(220, availW-24))
+	mobileMenu := a.isCompactMobile(winW)
 	d := a.doc
 	if a.updates.whatsNewOpen {
 		d = nil
@@ -193,7 +198,7 @@ func (a *App) moreMenu(c *ui.Context) {
 		curLevel = 0
 		nextID = 0
 		subState = ui.Local(panel, moreMenuSubKey{}, func() moreMenuSubState { return moreMenuSubState{openRow: -1} })
-		styleMorePanel(panel, moreMenuWidth, t, pg, func(pt *ui.Painter, r ui.Rect) {
+		styleMorePanel(panel, menuW, t, pg, func(pt *ui.Painter, r ui.Rect) {
 			mainPill.Paint(pt, r, pal.Accent)
 		})
 		panel.Attach(ui.AnchorBottomEnd, ui.AnchorTopEnd).AttachEdgeMargin(12).Margin(6, 0, 0, 0)
@@ -408,6 +413,26 @@ func (a *App) moreMenu(c *ui.Context) {
 		divider()
 
 		// 4. Document & workspace actions.
+		if mobileMenu {
+			if sp != nil && !sp.IsExternal() {
+				if homeRow, _ := actionRow(m.Item(), iconHome, i18n.T("空间书桌"), a.firstKey("space-home"), false, false); homeRow.Clicked() {
+					a.openSpaceHome()
+				}
+			}
+			if !noDoc && d.ed != nil && !isPDF && !isBook && !isMDZ && !isDB && !wb {
+				roLabel := i18n.T("只读模式")
+				if d.ed.ReadOnly {
+					roLabel = i18n.T("恢复编辑")
+				}
+				roIcon := iconLock
+				if d.ed.ReadOnly {
+					roIcon = iconUnlock
+				}
+				if roRow, _ := actionRow(m.Item(), roIcon, roLabel, "", false, false); roRow.Clicked() {
+					d.ed.SetReadOnly(!d.ed.ReadOnly)
+				}
+			}
+		}
 		if splitRow, _ := actionRow(m.Item(), iconColumns2, i18n.T("添加分屏"), a.firstKey("split-add"), d == nil, false); splitRow.Clicked() {
 			a.addSplitPane()
 		}

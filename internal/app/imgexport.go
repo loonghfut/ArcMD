@@ -566,7 +566,7 @@ func (a *App) imageExportView(c *ui.Context) {
 func (a *App) longImageOptionsModal(c *ui.Context, job *imgExport) {
 	var action string
 	a.spaceModal(c, "img-export", &job.open, func(t *ui.Theme) {
-		ui.Column(c.Key("img-export-body")).Width(404).Gap(14).Children(func() {
+		ui.Column(c.Key("img-export-body")).Width(modalBodyWidth(c, 404)).Gap(14).Children(func() {
 			// Header
 			ui.Row(c).Gap(11).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(36, 36).Shrink(0).Radius(9.5).Center().Background(t.Accent.Alpha(0.14)).Children(func() {

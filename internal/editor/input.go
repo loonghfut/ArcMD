@@ -4,6 +4,7 @@ import (
 	"math"
 	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Ciao1019/ArcMD/internal/document"
@@ -69,6 +70,19 @@ func (e *Editor) input(ev ui.InputEvent, read func() string, write func(string),
 		return true
 	}
 	e.sync()
+	if e.touchMode && (ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerUp) && !ev.Canceled {
+		e.pointer = ui.Point{X: ev.X, Y: ev.Y}
+	}
+	if ev.Kind == ui.InputPointerUp && ev.Canceled {
+		e.pressedCodeID = ""
+		e.dragging = false
+		e.pendingLink = linkSpan{}
+		e.pendingToggleID = ""
+		e.blocks.marqueeArm = false
+		e.blocks.marquee = false
+		e.resetTouchTap()
+		return true
+	}
 	if ev.Button == 0 {
 		switch ev.Kind {
 		case ui.InputPointerDown:
@@ -138,6 +152,65 @@ func (e *Editor) input(ev ui.InputEvent, read func() string, write func(string),
 		}
 		if ev.Button != 0 {
 			return false
+		}
+		if e.touchMode {
+			if left, right := e.contentSpanAt(ev.Y); ev.X < left || ev.X > right {
+				e.resetTouchTap()
+				e.touchTapActive = true
+				e.touchTapMargin = true
+				e.touchTapDown = ui.Point{X: ev.X, Y: ev.Y}
+				e.touchTapTime = ev.Time
+				e.touchTapScrollY = e.Scroll.Y
+				return true
+			}
+			at, ok := e.IndexForPoint(ui.Point{X: ev.X, Y: ev.Y})
+			if !ok {
+				return false
+			}
+			if ev.Clicks >= 2 {
+				if ev.Clicks == 2 {
+					if r := e.rowAt(at); r != nil && isPDFEmbed(r.leaf.Block) && !r.pdfBrowsing && r.pdfError == nil {
+						e.openPDFModal(r.leaf.Block.ID)
+						return true
+					}
+					if r := e.rowAt(at); r != nil && isBookEmbed(r.leaf.Block) && !r.bookBrowsing && r.bookError == nil {
+						e.openBookModal(r.leaf.Block.ID)
+						return true
+					}
+					if !e.ReadOnly {
+						if r := e.rowAt(at); r != nil && !r.boardEditing &&
+							(isWhiteboardBlock(r.leaf.Block) || (isWhiteboardEmbed(r.leaf.Block) && e.saveWhiteboard != nil)) {
+							e.startBoardEditing(r.leaf.Block.ID)
+							return true
+						}
+					}
+					e.selectWord(at)
+				} else {
+					a, z := e.lineRange(at)
+					e.SetSelection(a, z)
+				}
+				e.resetTouchTap()
+				return true
+			}
+			e.resetTouchTap()
+			e.touchTapActive = true
+			e.touchTapDown = ui.Point{X: ev.X, Y: ev.Y}
+			e.touchTapTime = ev.Time
+			e.touchTapScrollY = e.Scroll.Y
+			e.touchTapAt = at
+			e.touchTapInContent = ev.Y <= e.contentEnd+40 || e.contentEnd <= pageTop+40
+			if span, ok := e.linkAtPoint(ev.X, ev.Y, false); ok {
+				e.pendingLink = span
+				e.pendingLinkDown = ui.Point{X: ev.X, Y: ev.Y}
+			} else if name := e.wikiAtPoint(ev.X, ev.Y); name != "" {
+				e.touchTapWiki = name
+			} else if tag := e.tagAtPoint(ev.X, ev.Y); tag != "" {
+				e.touchTapTag = tag
+			} else if r := e.rowAt(at); r != nil && r.leaf.Block != nil && r.leaf.Block.Kind == "toggle" && e.Doc.CanFold(r.leaf.Block.ID) {
+				e.pendingToggleID = r.leaf.Block.ID
+				e.pendingToggleDown = ui.Point{X: ev.X, Y: ev.Y}
+			}
+			return true
 		}
 		if left, right := e.contentSpanAt(ev.Y); ev.X < left || ev.X > right {
 			if e.clickNumberedMarker(ev.X, ev.Y) {
@@ -231,6 +304,17 @@ func (e *Editor) input(ev ui.InputEvent, read func() string, write func(string),
 		}
 		return true
 	case ui.InputPointerMove:
+		if e.touchTapActive {
+			dx, dy := ev.X-e.touchTapDown.X, ev.Y-e.touchTapDown.Y
+			if dx*dx+dy*dy > 64 {
+				e.touchTapMoved = true
+				e.pendingLink = linkSpan{}
+				e.pendingToggleID = ""
+				e.touchTapWiki = ""
+				e.touchTapTag = ""
+			}
+			return false
+		}
 		if !e.dragging {
 			return false
 		}
@@ -255,6 +339,16 @@ func (e *Editor) input(ev ui.InputEvent, read func() string, write func(string),
 		}
 		return true
 	case ui.InputPointerUp:
+		if e.touchTapActive {
+			e.touchTapReleased = true
+			e.touchTapUp = ui.Point{X: ev.X, Y: ev.Y}
+			e.touchTapUpTime = ev.Time
+			e.touchTapCanceled = ev.Canceled
+			if ev.Canceled {
+				e.resetTouchTap()
+			}
+			return true
+		}
 		if !e.dragging {
 			return false
 		}
@@ -472,7 +566,18 @@ func (e *Editor) key(ev ui.InputEvent, read func() string, write func(string)) b
 	if _, composing := e.MarkedRange(); !composing && key == ui.KeyEscape && mods == 0 && e.focused && e.escapeInlineMath() {
 		return true
 	}
-	if _, composing := e.MarkedRange(); !composing && key == ui.KeyEscape && mods == 0 && e.focused && e.SelectCaretBlock() {
+	if _, composing := e.MarkedRange(); !composing && key == ui.KeyEscape && mods == 0 && e.focused && e.touchMode {
+		if e.Anchor != e.Caret {
+			e.SetSelection(e.Caret, e.Caret)
+			return true
+		}
+		if e.touchEditing {
+			e.ExitTouchEdit()
+			return true
+		}
+		return false
+	}
+	if _, composing := e.MarkedRange(); !composing && key == ui.KeyEscape && mods == 0 && e.focused && !e.touchMode && e.SelectCaretBlock() {
 		// Escape with nothing open selects the caret's block, as Notion's.
 		return true
 	}
@@ -938,6 +1043,171 @@ func (e *Editor) selectWord(at int) {
 	e.selectWordInRange(at, a, z)
 }
 
+func isTouchWordBreak(r rune) bool {
+	return strings.ContainsRune(" \t\r\n,.;:!?()[]{}\"'，。！？；：、（）《》“”‘’【】「」『』", r)
+}
+
+func (e *Editor) selectTouchWord(at int) {
+	at = e.clamp(at)
+	a, z := e.lineRange(at)
+	if at > z {
+		e.SetSelection(at, at)
+		return
+	}
+	text := e.slice(a, z)
+	if text == "" {
+		e.SetSelection(at, at)
+		return
+	}
+	off := ui.UTF16ByteOffset(text, at-a)
+	if off >= len(text) {
+		_, n := utf8.DecodeLastRuneInString(text)
+		off -= n
+	}
+	r, _ := utf8.DecodeRuneInString(text[off:])
+	if isTouchWordBreak(r) {
+		if off > 0 {
+			lr, ln := utf8.DecodeLastRuneInString(text[:off])
+			if !isTouchWordBreak(lr) {
+				off -= ln
+				r = lr
+			}
+		}
+		if isTouchWordBreak(r) && off < len(text) {
+			_, rn := utf8.DecodeRuneInString(text[off:])
+			if off+rn < len(text) {
+				nr, _ := utf8.DecodeRuneInString(text[off+rn:])
+				if !isTouchWordBreak(nr) {
+					off += rn
+					r = nr
+				}
+			}
+		}
+	}
+	if isTouchWordBreak(r) {
+		_, rn := utf8.DecodeRuneInString(text[off:])
+		e.SetSelection(a+ui.UTF16Len(text[:off]), a+ui.UTF16Len(text[:off+rn]))
+		return
+	}
+	start, end := off, off
+	for start > 0 {
+		pr, n := utf8.DecodeLastRuneInString(text[:start])
+		if isTouchWordBreak(pr) {
+			break
+		}
+		start -= n
+	}
+	for end < len(text) {
+		nr, n := utf8.DecodeRuneInString(text[end:])
+		if isTouchWordBreak(nr) {
+			break
+		}
+		end += n
+	}
+	e.SetSelection(a+ui.UTF16Len(text[:start]), a+ui.UTF16Len(text[:end]))
+}
+
+func (e *Editor) touchSelectionHandles(c *ui.Context) {
+	if !e.touchMode || e.Anchor == e.Caret || len(e.blocks.ids) > 0 || e.inlineEditing != "" || e.printing {
+		e.touchHandleDrag = touchHandleDragState{}
+		return
+	}
+	sel := e.Selection().Range
+	startPos, endPos := sel.Start, sel.End
+	startLean, endLean := float32(-1), float32(1)
+	switch e.touchHandleDrag.active {
+	case 1:
+		startPos, endPos = e.Caret, e.Anchor
+		if startPos > endPos {
+			startLean, endLean = 1, -1
+		}
+	case 2:
+		startPos, endPos = e.Anchor, e.Caret
+		if endPos < startPos {
+			startLean, endLean = 1, -1
+		}
+	}
+	startR, _, okS := e.BoundsForRange(ui.TextInputRange{Start: startPos, End: startPos})
+	endR, _, okE := e.BoundsForRange(ui.TextInputRange{Start: endPos, End: endPos})
+	if !okS || !okE {
+		return
+	}
+	accent := c.Theme().Accent
+	anyHeld := false
+	renderHandle := func(id int, key, label string, r ui.Rect, otherPos int, lean float32) {
+		const size = float32(36)
+		tipOffsetX := float32(8)
+		if lean < 0 {
+			tipOffsetX = 28
+		}
+		left := r.X - tipOffsetX
+		top := r.Y + r.H - 4
+		h := ui.Box(c.Key(key)).Absolute().Left(left).Top(top).Size(size, size).
+			KeepFocus().Label(label).Cursor(ui.CursorPointer)
+		if dx, dy, held := h.Dragged(); held {
+			anyHeld = true
+			if e.touchHandleDrag.active != id {
+				e.touchHandleDrag = touchHandleDragState{
+					active: id,
+					fixed:  otherPos,
+					pt:     ui.Point{X: r.X, Y: r.Y + r.H/2},
+				}
+			}
+			e.touchHandleDrag.pt.X += dx
+			e.touchHandleDrag.pt.Y += dy
+			if e.viewport > 72 && e.Scroll.MaxY > 0 {
+				var scrollDelta float32
+				if e.touchHandleDrag.pt.Y < e.Scroll.Y+36 {
+					scrollDelta = max(-18, e.touchHandleDrag.pt.Y-(e.Scroll.Y+36)) * 0.45
+				} else if e.touchHandleDrag.pt.Y > e.Scroll.Y+e.viewport-36 {
+					scrollDelta = min(18, e.touchHandleDrag.pt.Y-(e.Scroll.Y+e.viewport-36)) * 0.45
+				}
+				if scrollDelta != 0 {
+					prevY := e.Scroll.Y
+					e.Scroll.Y = min(e.Scroll.MaxY, max(0, e.Scroll.Y+scrollDelta))
+					e.touchHandleDrag.pt.Y += e.Scroll.Y - prevY
+					c.After(time.Second / 60)
+				}
+			}
+			if at, ok := e.IndexForPoint(e.touchHandleDrag.pt); ok {
+				if at == e.touchHandleDrag.fixed {
+					if e.touchHandleDrag.pt.X < r.X && at > 0 {
+						at--
+					} else if at < e.Len() {
+						at++
+					} else if at > 0 {
+						at--
+					}
+				}
+				if at != e.touchHandleDrag.fixed {
+					e.SetSelection(e.touchHandleDrag.fixed, at)
+				}
+			}
+		}
+		lineH := r.H
+		h.Draw(func(p *ui.Painter, box ui.Rect) {
+			tipX := box.X + tipOffsetX
+			tipY := box.Y + 4
+			p.Fill(ui.Rect{X: tipX - 1, Y: tipY - lineH, W: 2, H: lineH}, accent, 1)
+			drawTouchTeardrop(p, tipX, tipY, accent, lean)
+		})
+	}
+	renderHandle(1, "touch-handle-start", "选区起点", startR, endPos, startLean)
+	renderHandle(2, "touch-handle-end", "选区终点", endR, startPos, endLean)
+	if !anyHeld {
+		e.touchHandleDrag = touchHandleDragState{}
+	}
+}
+
+func drawTouchTeardrop(p *ui.Painter, x, y float32, c ui.Color, lean float32) {
+	const r = 9
+	cx, cy := x+lean*r, y+r
+	p.Fill(ui.Rect{X: cx - r, Y: cy - r + 2, W: 2 * r, H: 2 * r}, c, r)
+	var path ui.Path
+	path.MoveTo(x, y).LineTo(x+lean*r*1.6, y+2).LineTo(x, y+r*1.4).Close()
+	p.FillPath(&path, c)
+}
+
 func (e *Editor) selectWordInRange(at, a, z int) {
 	// lineRange excludes a trailing CR. A click between CR and LF keeps
 	// that position, just as selection in the flattened text did.
@@ -1089,4 +1359,119 @@ func visualLineIndex(layout *textLayout, local int) (lineIdx, count int) {
 		}
 	}
 	return lineIdx, count
+}
+
+func (e *Editor) resetTouchTap() {
+	e.touchTapActive = false
+	e.touchTapMoved = false
+	e.touchTapReleased = false
+	e.touchTapCanceled = false
+	e.touchTapMargin = false
+	e.touchTapInContent = false
+	e.touchTapDown = ui.Point{}
+	e.touchTapUp = ui.Point{}
+	e.touchTapTime = time.Time{}
+	e.touchTapUpTime = time.Time{}
+	e.touchTapScrollY = 0
+	e.touchTapAt = 0
+	e.touchTapWiki = ""
+	e.touchTapTag = ""
+	e.pendingLink = linkSpan{}
+	e.pendingToggleID = ""
+}
+
+func (e *Editor) commitTouchTap(c *ui.Context, open func(string)) {
+	if !e.touchTapActive {
+		e.resetTouchTap()
+		return
+	}
+	down := e.touchTapDown
+	up := e.touchTapUp
+	downTime := e.touchTapTime
+	upTime := e.touchTapUpTime
+	scrollY := e.touchTapScrollY
+	at := e.touchTapAt
+	margin := e.touchTapMargin
+	inContent := e.touchTapInContent
+	moved := e.touchTapMoved
+	canceled := e.touchTapCanceled
+	span := e.pendingLink
+	toggleID := e.pendingToggleID
+	wiki := e.touchTapWiki
+	tag := e.touchTapTag
+	e.resetTouchTap()
+
+	dx, dy := up.X-down.X, up.Y-down.Y
+	ds := abs32(e.Scroll.Y - scrollY)
+	held := !downTime.IsZero() && !upTime.IsZero() && upTime.Sub(downTime) > 280*time.Millisecond
+	if moved || canceled || dx*dx+dy*dy > 64 || ds > 2 || held {
+		return
+	}
+	if margin {
+		if e.clickNumberedMarker(up.X, up.Y) {
+			e.blurStage = blurIdle
+			return
+		}
+		if e.touchEditing {
+			e.ExitTouchEdit()
+		} else if e.Anchor != e.Caret {
+			e.SetSelection(e.Caret, e.Caret)
+		}
+		return
+	}
+	if e.Anchor != e.Caret {
+		e.SetSelection(at, at)
+		if !inContent && e.touchEditing {
+			e.ExitTouchEdit()
+		}
+		return
+	}
+	if e.inlineClick(up.X, up.Y) {
+		return
+	}
+	if e.toggleTask(at, up.X) {
+		return
+	}
+	if e.clickNumberedMarker(up.X, up.Y) {
+		return
+	}
+	if span.url != "" {
+		if hit, ok := e.linkAtPoint(up.X, up.Y, false); ok && hit == span {
+			if !e.touchEditing || e.ReadOnly {
+				if open != nil && safeLinkURL(span.url) {
+					open(strings.TrimSpace(span.url))
+				}
+				return
+			}
+			e.openLinkSpan(span)
+			return
+		}
+	}
+	if (!e.touchEditing || e.ReadOnly) && wiki != "" && e.openWiki != nil {
+		e.openWiki(wiki)
+		return
+	}
+	if (!e.touchEditing || e.ReadOnly) && tag != "" && e.openTag != nil {
+		e.openTag(tag)
+		return
+	}
+	if toggleID != "" {
+		e.toggleFold(toggleID)
+		return
+	}
+	if !inContent {
+		if e.touchEditing {
+			e.ExitTouchEdit()
+		}
+		return
+	}
+	if !e.ReadOnly {
+		e.SetSelection(at, at)
+		if !e.touchEditing {
+			e.EnterTouchEdit()
+		} else {
+			e.RequestFocus = true
+		}
+	}
+	_ = c
 }

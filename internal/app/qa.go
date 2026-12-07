@@ -570,6 +570,9 @@ func (a *App) qaSpace(spaceID string) *spacefs.FS {
 func (a *App) toggleQA() {
 	a.qa.open = !a.qa.open
 	a.qa.focusInput = a.qa.open
+	if a.qa.open {
+		a.exitMobileTouchEdit()
+	}
 }
 
 // askQA asks the active space the question typed.
